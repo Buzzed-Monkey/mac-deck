@@ -123,6 +123,7 @@ async function poll() {
     if (e.status === 401 || e.status === 403) {
       deck = null;
       screen = null;
+      document.body.classList.remove('asking');
       link.hidden = true;
       clear(view);
       add(view, el('p', 'empty', 'Not paired. On the Mac, run: node deck.mjs open'));
