@@ -173,3 +173,15 @@ main.lost { opacity: .45; }
 
 #full { padding: 8px 8px 8px 0; margin: -8px 0; border: 0; background: none; color: inherit; font: inherit; text-shadow: inherit; white-space: nowrap; }
 #full span { color: var(--dim); }
+
+.mic { display: flex; flex: 0 0 auto; padding: 8px 12px; border-top: 2px solid var(--faint); }
+.mic[hidden] { display: none; }
+.mic button { min-height: 60px; border: 2px solid var(--ph); color: var(--ph); font-size: 24px; -webkit-user-select: none; user-select: none; touch-action: none; }
+.mic .talk { flex: 1; }
+.mic .send { flex: 0 0 96px; margin-left: 10px; }
+.mic .wait { border-style: dashed; }
+.mic .live { background: var(--ph); color: var(--bg); }
+.mic button:disabled { opacity: .35; }
+.counts { white-space: nowrap; }
+.counts span + span { margin-left: 8px; }
+#full { padding-right: 0; }

@@ -7,6 +7,7 @@ import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as data from './claude-data.mjs';
+import { createMic } from './mic.mjs';
 
 export const PORT = Number(process.env.DECK_PORT) || 4747;
 export const HOME = process.env.DECK_HOME || path.join(os.homedir(), '.claude-deck');
@@ -123,7 +124,7 @@ export function buildDecision(item, { behavior, answers, message }) {
   };
 }
 
-export function createServer({ home = HOME, claudeDir = CLAUDE_DIR, listAgents = claudeAgents, sweepMs = 2000 } = {}) {
+export function createServer({ home = HOME, claudeDir = CLAUDE_DIR, listAgents = claudeAgents, sweepMs = 2000, mic = createMic({ home }) } = {}) {
   const key = loadKey(home);
   const pending = new Map();
   let agentsAt = 0;
@@ -234,17 +235,42 @@ export function createServer({ home = HOME, claudeDir = CLAUDE_DIR, listAgents =
     }
     if (res.destroyed) return;
     const id = crypto.randomUUID();
+    mic.stopSession(sessionId); // a dialog is opening there: stop pressing keys
     const kind = tool === 'AskUserQuestion' ? 'question' : tool === 'ExitPlanMode' ? 'plan' : 'permission';
     pending.set(id, { id, sessionId, kind, tool, input, createdAt: Date.now(), cwd: String(body.cwd || ''), res, misses: 0,
       agentId: data.ID_RE.test(String(body.agent_id)) ? body.agent_id : null });
     res.on('close', () => pending.delete(id));
   }
 
-  async function answer(req, res) {
+  async function phonePost(req, res) {
     const origin = `http://localhost:${server.address().port}`;
     if (req.headers.origin !== origin) return reply(res, 403, { error: 'bad origin' });
     if (!String(req.headers['content-type']).startsWith('application/json')) return reply(res, 415, { error: 'JSON only' });
-    const body = await readBody(req, res);
+    return readBody(req, res);
+  }
+
+  async function dictate(req, res) {
+    const body = await phonePost(req, res);
+    if (!body) return;
+    const { action, press, sessionId } = body;
+    if (!data.ID_RE.test(String(press))) return reply(res, 400, { error: 'bad press id' });
+    if (action === 'stop') {
+      mic.stop(press);
+      return reply(res, 200, { state: 'stopped' });
+    }
+    if (action === 'keep') return reply(res, 200, mic.keep(press));
+    if (action !== 'hold' && action !== 'send') return reply(res, 400, { error: 'bad action' });
+    // Fresh, not cached: Return in an open dialog would mean "Yes".
+    const agent = (await listAgents()).find((a) => a && a.sessionId === sessionId);
+    if (!agent) return reply(res, 404, { error: 'no such session' });
+    if (agent.status === 'waiting' || [...pending.values()].some((p) => p.sessionId === sessionId)) {
+      return reply(res, 200, { error: 'Answer what Claude is asking first.' });
+    }
+    return reply(res, 200, await mic.begin(action, press, sessionId, agent.pid));
+  }
+
+  async function answer(req, res) {
+    const body = await phonePost(req, res);
     if (!body) return;
     const item = pending.get(String(body.id));
     if (!item) return reply(res, 409, { error: 'already answered' });
@@ -284,6 +310,7 @@ export function createServer({ home = HOME, claudeDir = CLAUDE_DIR, listAgents =
     if (!p.startsWith('/api/')) return reply(res, 404, { error: 'not found' });
     if (!sameKey(cookieKey(req), key)) return reply(res, 401, { error: 'not paired' });
     if (req.method === 'POST' && p === '/api/answer') return answer(req, res);
+    if (req.method === 'POST' && p === '/api/mic') return dictate(req, res);
     if (req.method === 'GET' && p === '/api/deck') return reply(res, 200, await deck());
     const m = req.method === 'GET' && /^\/api\/session\/([A-Za-z0-9_-]{1,80})$/.exec(p);
     if (m) {

@@ -8,6 +8,7 @@ import { execFile, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import * as data from './claude-data.mjs';
 import { createServer, usbSerial } from './server.mjs';
+import { createMic } from './mic.mjs';
 import { installSettings, uninstallSettings } from './deck.mjs';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
@@ -105,12 +106,12 @@ test('usb device selection ignores network and unauthorized entries', () => {
   assert.equal(usbSerial('List of devices attached\n'), null);
 });
 
-async function start(agent = {}) {
+async function start(agent = {}, micFor = () => undefined) {
   const home = tmp();
   const claudeDir = tmp();
   fs.mkdirSync(path.join(claudeDir, 'projects', 'p'), { recursive: true });
   const server = createServer({ home, claudeDir, listAgents: async () => [
-    { sessionId: 's1', cwd: '/x/proj', pid: 1, status: 'waiting', kind: 'interactive', ...agent }], sweepMs: 30 });
+    { sessionId: 's1', cwd: '/x/proj', pid: 1, status: 'waiting', kind: 'interactive', ...agent }], sweepMs: 30, mic: micFor(home) });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const port = server.address().port;
   const key = fs.readFileSync(path.join(home, 'key'), 'utf8');
@@ -253,6 +254,41 @@ test('a session that is no longer waiting drops its pending item after the grace
   await new Promise((r) => setTimeout(r, 1000));
   assert.equal((await s.deck()).pending.length, 1);
   assert.equal(await h.out, '');
+});
+
+test('dictation: holds while the phone holds, stops for a dialog, never sends into one', async (t) => {
+  const launched = [];
+  const s = await start({ status: 'idle' }, (home) => createMic({ home, ttyOf: async () => 'ttys001',
+    launch: async (args) => {
+      launched.push(args);
+      fs.writeFileSync(`${args[2]}.status`, args[0] === 'hold' ? 'listening' : 'done');
+    } }));
+  t.after(s.stop);
+  const post = async (body, headers = {}) => (await s.call('POST', '/api/mic', {
+    headers: { ...s.cookie, origin: s.origin, 'content-type': 'application/json', ...headers }, body: line(body) }));
+  const act = async (action, press) => (await post({ action, press, sessionId: 's1' })).body;
+
+  assert.equal((await post({ action: 'hold', press: 'a', sessionId: 's1' }, { origin: 'http://evil' })).status, 403);
+  assert.equal((await post({ action: 'hold', press: '../a', sessionId: 's1' })).status, 400);
+  assert.equal((await post({ action: 'hold', press: 'a', sessionId: 'nope' })).status, 404);
+  assert.equal(launched.length, 0);
+
+  assert.deepEqual(await act('hold', 'a'), { state: 'listening' });
+  assert.deepEqual(launched[0].slice(0, 2), ['hold', '/dev/ttys001']);
+  const held = launched[0][2];
+  assert.deepEqual(await act('keep', 'a'), { state: 'listening' });
+  await act('stop', 'other');
+  assert.ok(fs.existsSync(held), 'a late stop from another press must not end this one');
+  await act('stop', 'a');
+  assert.ok(!fs.existsSync(held));
+  assert.ok((await act('keep', 'a')).error);
+
+  await act('hold', 'b');
+  s.hook('Bash', { command: 'x' });
+  await s.until((d) => d.pending.length === 1);
+  assert.ok(!fs.existsSync(launched[1][2]), 'a dialog must stop the key presses');
+  assert.ok((await act('send', 'c')).error);
+  assert.equal(launched.length, 2);
 });
 
 test('hook stays silent when the server is down or drops it', async (t) => {

@@ -15,6 +15,14 @@ Needs Node 22+, `adb`, and a phone with USB debugging on. No dependencies, no bu
 127.0.0.1 only; the phone reaches it through `adb reverse`. The key lives in `~/.claude-deck/key`.
 Delete that file and restart the server to revoke a paired browser.
 
+## Dictation
+
+Open a session on the phone and hold **Hold to talk**: the Mac brings that Terminal tab to the front and
+holds Space there, which is Claude Code's own push-to-talk (`/voice hold`), using the Mac's mic. Release,
+then tap **Send**. `Claude Deck Mic.app` in `~/.claude-deck` presses the keys and needs Accessibility and
+Terminal automation permission. To change it, edit `mic-helper.js`, delete the app, run install again and
+grant the permission again. Sessions outside the Terminal app are not supported.
+
 ## Limits
 
 - Usage limits update only when an interactive Claude Code session replies.

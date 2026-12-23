@@ -168,6 +168,7 @@ function render() {
   const route = parseRoute();
   if (!screen || screen.key !== route.key) {
     document.body.classList.remove('asking');
+    if (screen && screen.leave) screen.leave();
     clear(view);
     screen = route.id ? sessionScreen(route) : deckScreen();
     screen.key = route.key;
@@ -324,7 +325,8 @@ function sessionScreen(route) {
   const subs = el('div', 'subs');
   const feed = el('div', 'feed');
   const body = add(el('div', 'sess-body'), pin, add(el('div', 'stream'), subs, feed));
-  add(view, head, body);
+  const mic = route.agent ? null : micBar(route.id);
+  add(view, head, body, mic && mic.node);
   const items = new Map();
   let showEnded = false;
 
@@ -370,6 +372,7 @@ function sessionScreen(route) {
   }
 
   return {
+    leave() { if (mic) mic.release(); },
     update() {
       if (!detail || detail.key !== route.key) return;
       if (detail.missing) {
@@ -377,6 +380,7 @@ function sessionScreen(route) {
         setText(title, 'Session closed');
         setText(sub, 'It is no longer in Claude\u2019s list.');
         setText(state, '');
+        if (mic) mic.node.hidden = true;
         clear(pin);
         return;
       }
@@ -388,10 +392,86 @@ function sessionScreen(route) {
       setText(state, agent ? (agent.running ? 'running' : 'ended') : STATE_WORD[s.state]);
       const stick = !items.size || feed.scrollHeight - feed.scrollTop - feed.clientHeight < 24;
       drawPin(pin, s);
+      if (mic) {
+        mic.node.hidden = s.kind !== 'interactive' || s.state === 'needs_you';
+        if (mic.node.hidden) mic.release();
+      }
       if (!route.agent) drawSubs(s);
       drawFeed(detail.feed, stick);
     },
   };
+}
+
+/* ---------- dictation ---------- */
+
+function postMic(body) {
+  return api('/api/mic', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+    .then((res) => res.json());
+}
+
+// Hold to talk through the Mac's mic, release to stop, then send with a second button.
+function micBar(sessionId) {
+  const node = el('div', 'mic');
+  const talk = el('button', 'talk', 'Hold to talk');
+  const send = el('button', 'send', 'Send');
+  add(node, talk, send);
+  let press = null;
+  let beat = null;
+
+  function show(text, cls) {
+    talk.textContent = text;
+    talk.className = 'talk ' + (cls || '');
+  }
+
+  function release() {
+    if (!press) return;
+    const id = press;
+    press = null;
+    clearInterval(beat);
+    show('Hold to talk');
+    postMic({ action: 'stop', press: id }).catch(() => {}); // unheard, the Mac stops by itself within 3 s
+    // Give Claude a moment to write the last words before they can be sent.
+    setTimeout(() => { send.disabled = Boolean(press); }, 1500);
+  }
+
+  function fail(id, error) {
+    if (press !== id) return;
+    release();
+    notice(error);
+  }
+
+  talk.addEventListener('touchstart', (e) => {
+    e.preventDefault();
+    if (press) return;
+    const id = 'p' + Date.now() + Math.random().toString(36).slice(2, 8);
+    press = id;
+    send.disabled = true;
+    show('Wait...', 'wait');
+    const check = (r) => {
+      if (r.error) fail(id, r.error);
+      else if (press === id && r.state === 'listening') show('Listening', 'live');
+    };
+    postMic({ action: 'hold', press: id, sessionId }).then((r) => {
+      check(r);
+      if (press !== id) postMic({ action: 'stop', press: id }).catch(() => {});
+    }).catch(() => fail(id, 'Could not reach the Mac.'));
+    beat = setInterval(() => postMic({ action: 'keep', press: id }).then(check).catch(() => fail(id, 'Link lost, stopped.')), 1000);
+  }, { passive: false });
+  talk.addEventListener('touchend', release);
+  talk.addEventListener('touchcancel', release);
+  talk.addEventListener('contextmenu', (e) => e.preventDefault());
+
+  send.onclick = async () => {
+    send.disabled = true;
+    try {
+      const r = await postMic({ action: 'send', press: 's' + Date.now(), sessionId });
+      notice(r.error || 'Sent to Claude.');
+    } catch (e) {
+      notice('Not sent. Could not reach the Mac.');
+    }
+    send.disabled = false;
+  };
+  return { node, release };
 }
 
 /* ---------- pending ---------- */
@@ -592,7 +672,10 @@ window.addEventListener('resize', () => {
   cards.forEach((card) => { if (document.body.contains(card.node)) card.hint(); });
 });
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'hidden') return;
+  if (document.visibilityState === 'hidden') {
+    if (screen && screen.leave) screen.leave();
+    return;
+  }
   cards.forEach((card) => { if (document.body.contains(card.node)) arm(card); });
   poll();
 });

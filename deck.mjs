@@ -6,6 +6,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { HOME, PORT, loadKey, usbSerial } from './server.mjs';
+import { micApp } from './mic.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const LABEL = 'com.claude-deck';
@@ -127,8 +128,32 @@ function bootout() {
   try { run('launchctl', ['bootout', `gui/${process.getuid()}/${LABEL}`]); } catch { /* not loaded */ }
 }
 
+const MIC_ID = 'com.claude-deck.mic';
+
+// Rebuilt only when missing: a rebuilt app has a new signature and would lose its macOS permission.
+function buildMicApp() {
+  const app = micApp(HOME);
+  if (fs.existsSync(app)) return;
+  run('osacompile', ['-l', 'JavaScript', '-o', app, path.join(ROOT, 'mic-helper.js')]);
+  const info = path.join(app, 'Contents', 'Info.plist');
+  run('plutil', ['-replace', 'CFBundleIdentifier', '-string', MIC_ID, info]);
+  run('plutil', ['-replace', 'LSUIElement', '-bool', 'true', info]);
+  run('codesign', ['--force', '--sign', '-', app]);
+  console.log(`Built ${app}`);
+}
+
+function removeMicApp() {
+  if (!fs.existsSync(micApp(HOME))) return;
+  for (const service of ['Accessibility', 'AppleEvents']) {
+    try { run('tccutil', ['reset', service, MIC_ID]); } catch { /* never granted */ }
+  }
+  fs.rmSync(micApp(HOME), { recursive: true, force: true });
+  console.log('Removed the dictation helper and its permissions');
+}
+
 function install() {
   loadKey(HOME);
+  buildMicApp();
   installSettings(settingsFile(), HOME);
   console.log(`Added the status line and permission hook to ${settingsFile()}`);
   writeText(plistFile(), plist());
@@ -162,6 +187,7 @@ function uninstall() {
   console.log(`Removed our entries from ${settingsFile()}`);
   bootout();
   fs.rmSync(plistFile(), { force: true });
+  removeMicApp();
   console.log('Server stopped');
   const saved = path.join(HOME, 'phone.json');
   if (!fs.existsSync(saved)) return;
