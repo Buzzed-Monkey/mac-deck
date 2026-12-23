@@ -170,3 +170,6 @@ main.lost { opacity: .45; }
   .sweep { display: none; }
   .row.working .state::after { animation: none; }
 }
+
+#full { padding: 8px 8px 8px 0; margin: -8px 0; border: 0; background: none; color: inherit; font: inherit; text-shadow: inherit; white-space: nowrap; }
+#full span { color: var(--dim); }

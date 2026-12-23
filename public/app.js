@@ -576,6 +576,13 @@ function buildCard(item, session) {
 
 /* ---------- events ---------- */
 
+document.getElementById('full').onclick = (e) => {
+  e.currentTarget.blur();
+  const root = document.documentElement;
+  if (document.fullscreenElement || document.webkitFullscreenElement) (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+  else (root.requestFullscreen || root.webkitRequestFullscreen).call(root);
+};
+
 window.addEventListener('hashchange', () => {
   render();
   poll();
