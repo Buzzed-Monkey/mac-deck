@@ -8,6 +8,7 @@ import { execFile, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import * as data from './claude-data.mjs';
 import { createServer, usbSerial } from './server.mjs';
+import { installSettings, uninstallSettings } from './deck.mjs';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'deck-test-'));
@@ -226,4 +227,41 @@ test('status line saves limits for a valid id only and always prints', () => {
   assert.equal(run('nonsense'), '5h -- | 7d --');
   assert.deepEqual(fs.readdirSync(home), ['status']);
   assert.deepEqual(fs.readdirSync(path.join(home, 'status')), ['s1.json']);
+});
+
+test('install then uninstall restores settings.json byte for byte', () => {
+  const dir = tmp();
+  const file = path.join(dir, 'settings.json');
+  const home = path.join(dir, 'home');
+  // Odd formatting on purpose: a re-serialised file would differ.
+  const original = '{"model":"x",\n    "hooks": {"Stop":[{"hooks":[{"type":"command","command":"say done"}]}],"PermissionRequest":[{"matcher":"Bash","hooks":[{"type":"command","command":"mine"}]}]}}\n';
+  fs.writeFileSync(file, original, { mode: 0o640 });
+  installSettings(file, home);
+  installSettings(file, home);
+  const s = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.equal(s.model, 'x');
+  assert.equal(s.hooks.PermissionRequest.length, 2);
+  assert.equal(s.hooks.PermissionRequest[1].hooks[0].timeout, 43200);
+  assert.match(s.statusLine.command, /statusline\.mjs/);
+  uninstallSettings(file, home);
+  assert.equal(fs.readFileSync(file, 'utf8'), original);
+  assert.equal(fs.statSync(file).mode & 0o777, 0o640);
+});
+
+test('uninstall keeps later edits; a foreign status line stops install; no file stays no file', () => {
+  const dir = tmp();
+  const file = path.join(dir, 'settings.json');
+  const home = path.join(dir, 'home');
+  installSettings(file, home);
+  uninstallSettings(file, home);
+  assert.equal(fs.existsSync(file), false);
+  fs.writeFileSync(file, '{}');
+  installSettings(file, home);
+  fs.writeFileSync(file, line({ ...JSON.parse(fs.readFileSync(file, 'utf8')), theme: 'dark' }));
+  uninstallSettings(file, home);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { theme: 'dark' });
+  const foreign = '{"statusLine":{"type":"command","command":"other"}}';
+  fs.writeFileSync(file, foreign);
+  assert.throws(() => installSettings(file, home), /different statusLine/);
+  assert.equal(fs.readFileSync(file, 'utf8'), foreign);
 });

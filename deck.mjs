@@ -1,0 +1,196 @@
+// node deck.mjs install | uninstall | open
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { HOME, PORT, loadKey, usbSerial } from './server.mjs';
+
+const ROOT = path.dirname(fileURLToPath(import.meta.url));
+const LABEL = 'com.claude-deck';
+const HOOK_SCRIPT = path.join(ROOT, 'hook.mjs');
+const STATUS_SCRIPT = path.join(ROOT, 'statusline.mjs');
+const PHONE_SETTING = 'stay_on_while_plugged_in';
+
+const command = (script) => `"${process.execPath}" "${script}"`;
+const ours = (entry, script) => Boolean(entry && typeof entry.command === 'string' && entry.command.includes(script));
+
+export function addToSettings(settings) {
+  const next = structuredClone(settings);
+  if (next.statusLine && !ours(next.statusLine, STATUS_SCRIPT)) {
+    throw new Error('settings.json already has a different statusLine. Remove it (or chain statusline.mjs into it), then run install again.');
+  }
+  next.statusLine = { type: 'command', command: command(STATUS_SCRIPT) };
+  next.hooks = next.hooks || {};
+  const groups = next.hooks.PermissionRequest || [];
+  if (!groups.some((g) => (g.hooks || []).some((h) => ours(h, HOOK_SCRIPT)))) {
+    groups.push({ hooks: [{ type: 'command', command: command(HOOK_SCRIPT), timeout: 43200 }] });
+  }
+  next.hooks.PermissionRequest = groups;
+  return next;
+}
+
+export function removeFromSettings(settings) {
+  const next = structuredClone(settings);
+  if (ours(next.statusLine, STATUS_SCRIPT)) delete next.statusLine;
+  const groups = next.hooks && next.hooks.PermissionRequest;
+  if (groups) {
+    const kept = groups
+      .map((g) => ({ ...g, hooks: (g.hooks || []).filter((h) => !ours(h, HOOK_SCRIPT)) }))
+      .filter((g) => g.hooks.length);
+    if (kept.length) next.hooks.PermissionRequest = kept;
+    else delete next.hooks.PermissionRequest;
+  }
+  if (next.hooks && !Object.keys(next.hooks).length) delete next.hooks;
+  return next;
+}
+
+function readJson(file) {
+  return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
+}
+
+// Write through a symlinked settings file and keep its permissions.
+function writeText(file, text) {
+  const exists = fs.existsSync(file);
+  const target = exists ? fs.realpathSync(file) : file;
+  const tmp = `${target}.${process.pid}.tmp`;
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  fs.writeFileSync(tmp, text, { mode: 0o600 });
+  if (exists) fs.chmodSync(tmp, fs.statSync(target).mode & 0o777);
+  fs.renameSync(tmp, target);
+}
+
+const json = (value) => `${JSON.stringify(value, null, 2)}\n`;
+
+export function installSettings(file, home) {
+  const next = addToSettings(readJson(file)); // throws before anything is written
+  const backup = path.join(home, 'settings.backup.json');
+  fs.mkdirSync(home, { recursive: true, mode: 0o700 });
+  if (fs.existsSync(file) && !fs.existsSync(backup)) fs.copyFileSync(file, backup);
+  writeText(file, json(next));
+}
+
+export function uninstallSettings(file, home) {
+  if (!fs.existsSync(file)) return;
+  const next = removeFromSettings(readJson(file));
+  const backup = path.join(home, 'settings.backup.json');
+  if (fs.existsSync(backup)) {
+    // Nothing else changed since install: put the original bytes back.
+    const same = isDeepStrictEqual(next, removeFromSettings(readJson(backup)));
+    writeText(file, same ? fs.readFileSync(backup, 'utf8') : json(next));
+    fs.renameSync(backup, path.join(home, 'settings.backup.previous.json'));
+  } else if (isDeepStrictEqual(next, {})) {
+    fs.rmSync(file);
+  } else {
+    writeText(file, json(next));
+  }
+}
+
+const settingsFile = () => path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'settings.json');
+const plistFile = () => path.join(os.homedir(), 'Library', 'LaunchAgents', `${LABEL}.plist`);
+
+function plist() {
+  const xml = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const log = path.join(HOME, 'server.log');
+  const PATH = ['/opt/homebrew/bin', path.join(os.homedir(), '.local', 'bin'), '/usr/local/bin', '/usr/bin', '/bin'].join(':');
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>${LABEL}</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>${xml(process.execPath)}</string>
+    <string>${xml(path.join(ROOT, 'server.mjs'))}</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string>${xml(log)}</string>
+  <key>StandardErrorPath</key><string>${xml(log)}</string>
+  <key>EnvironmentVariables</key>
+  <dict><key>PATH</key><string>${xml(PATH)}</string></dict>
+</dict>
+</plist>
+`;
+}
+
+const run = (cmd, args) => execFileSync(cmd, args, { encoding: 'utf8', timeout: 15000, stdio: ['ignore', 'pipe', 'pipe'] });
+
+function phone() {
+  const serial = usbSerial(run('adb', ['devices']));
+  if (!serial) throw new Error('no USB phone found (check the cable and USB debugging)');
+  return (...args) => run('adb', ['-s', serial, 'shell', ...args]).trim();
+}
+
+function bootout() {
+  try { run('launchctl', ['bootout', `gui/${process.getuid()}/${LABEL}`]); } catch { /* not loaded */ }
+}
+
+function install() {
+  loadKey(HOME);
+  installSettings(settingsFile(), HOME);
+  console.log(`Added the status line and permission hook to ${settingsFile()}`);
+  writeText(plistFile(), plist());
+  bootout();
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      run('launchctl', ['bootstrap', `gui/${process.getuid()}`, plistFile()]);
+      break;
+    } catch (e) {
+      // bootout finishes in the background, so an immediate bootstrap can fail.
+      if (attempt === 5) throw e;
+      execFileSync('sleep', ['1']);
+    }
+  }
+  console.log(`Server started (${LABEL}), log in ${path.join(HOME, 'server.log')}`);
+  try {
+    const shell = phone();
+    const saved = path.join(HOME, 'phone.json');
+    if (!fs.existsSync(saved)) {
+      fs.writeFileSync(saved, json({ [PHONE_SETTING]: shell('settings', 'get', 'global', PHONE_SETTING) }));
+    }
+    shell('settings', 'put', 'global', PHONE_SETTING, '3');
+    console.log('Phone will stay awake while charging. Now run: node deck.mjs open');
+  } catch (e) {
+    console.log(`Phone not set up: ${e.message}. Run install again once it is connected.`);
+  }
+}
+
+function uninstall() {
+  uninstallSettings(settingsFile(), HOME);
+  console.log(`Removed our entries from ${settingsFile()}`);
+  bootout();
+  fs.rmSync(plistFile(), { force: true });
+  console.log('Server stopped');
+  const saved = path.join(HOME, 'phone.json');
+  if (!fs.existsSync(saved)) return;
+  try {
+    const value = String(readJson(saved)[PHONE_SETTING]);
+    const shell = phone();
+    if (/^\d+$/.test(value)) shell('settings', 'put', 'global', PHONE_SETTING, value);
+    else shell('settings', 'delete', 'global', PHONE_SETTING);
+    fs.rmSync(saved);
+    console.log('Phone setting restored');
+  } catch (e) {
+    console.log(`Phone setting not restored: ${e.message}. Run uninstall again once it is connected.`);
+  }
+}
+
+function open() {
+  const url = `http://localhost:${PORT}/pair?k=${loadKey(HOME)}`;
+  const serial = usbSerial(run('adb', ['devices']));
+  if (serial) run('adb', ['-s', serial, 'reverse', `tcp:${PORT}`, `tcp:${PORT}`]);
+  phone()('am', 'start', '-a', 'android.intent.action.VIEW', '-d', `'${url}'`, 'com.android.chrome');
+  console.log('Opened Claude Deck on the phone');
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const action = { install, uninstall, open }[process.argv[2]];
+  if (!action) {
+    console.log('usage: node deck.mjs install | uninstall | open');
+    process.exitCode = 1;
+  } else {
+    action();
+  }
+}
