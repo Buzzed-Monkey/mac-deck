@@ -86,7 +86,6 @@ export function toolSettled(text, tool, input, since) {
   return id !== null && results.has(id);
 }
 
-// shortcut: only the last 1 MB is read, so feed and activity of a very busy hour can be partial.
 export function readTail(file, size = fs.statSync(file).size) {
   const start = Math.max(0, size - TAIL_BYTES);
   const buf = Buffer.alloc(size - start);
@@ -100,18 +99,42 @@ export function readTail(file, size = fs.statSync(file).size) {
 }
 
 const cache = new Map();
+const EMPTY = { items: [], times: [] };
 
-export function readTranscript(file) {
+// Follows a transcript as it grows. Single lines can be megabytes (images), so a small tail is not enough.
+// shortcut: the first read starts at most 32 MB from the end; raise it if huge sessions look cut off.
+export function readTranscript(file, firstRead = 32 * TAIL_BYTES) {
+  let fd;
   try {
-    const st = fs.statSync(file);
-    const hit = cache.get(file);
-    if (hit && hit.size === st.size && hit.mtime === st.mtimeMs) return hit.data;
-    const text = readTail(file, st.size);
-    const data = parseTranscript(text);
-    cache.set(file, { size: st.size, mtime: st.mtimeMs, data });
-    return data;
+    const { size, ino } = fs.statSync(file);
+    let c = cache.get(file);
+    if (!c || c.ino !== ino || size < c.end) {
+      const end = Math.max(0, size - firstRead);
+      c = { ino, end, skip: end > 0, data: EMPTY };
+    }
+    if (size > c.end) {
+      const buf = Buffer.alloc(size - c.end);
+      fd = fs.openSync(file, 'r');
+      const read = buf.subarray(0, fs.readSync(fd, buf, 0, buf.length, c.end));
+      // Take whole lines only; a half-written last line is read again next time.
+      const stop = read.lastIndexOf(10) + 1;
+      if (stop) {
+        const start = c.skip ? read.indexOf(10) + 1 : 0;
+        const more = parseTranscript(read.toString('utf8', start, stop));
+        c.data = {
+          items: c.data.items.concat(more.items).slice(-FEED_MAX),
+          times: c.data.times.concat(more.times).slice(-20000),
+        };
+        c.end += stop;
+        c.skip = false;
+      }
+    }
+    cache.set(file, c);
+    return c.data;
   } catch {
-    return { items: [], times: [] };
+    return EMPTY;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
   }
 }
 

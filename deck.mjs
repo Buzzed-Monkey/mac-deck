@@ -181,7 +181,9 @@ function open() {
   const url = `http://localhost:${PORT}/pair?k=${loadKey(HOME)}`;
   const serial = usbSerial(run('adb', ['devices']));
   if (serial) run('adb', ['-s', serial, 'reverse', `tcp:${PORT}`, `tcp:${PORT}`]);
-  phone()('am', 'start', '-a', 'android.intent.action.VIEW', '-d', `'${url}'`, 'com.android.chrome');
+  phone()('am', 'start', '-a', 'android.intent.action.VIEW', '-d', `'${url}'`,
+    '--es', 'com.android.browser.application_id', 'com.claude-deck', // reuse our tab instead of adding one
+    'com.android.chrome');
   console.log('Opened Claude Deck on the phone');
 }
 

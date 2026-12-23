@@ -39,6 +39,27 @@ test('transcript parser skips unknown, meta, command and cut lines', () => {
     [['you', 'hello'], ['claude', 'hi'], ['tool', 'Bash: ls -l'], ['error', 'boom']]);
 });
 
+test('transcript is followed as it grows, across huge and half-written lines', () => {
+  const file = path.join(tmp(), 't.jsonl');
+  const row = (text) => `${line({ type: 'user', timestamp: '2026-01-01T00:00:00Z', message: { content: text } })}\n`;
+  const seen = () => data.readTranscript(file).items.map((i) => i.text);
+  const image = line({ type: 'user', message: { content: [{ type: 'tool_result', content: 'x'.repeat(3e6) }] } });
+  fs.writeFileSync(file, `${row('one')}${image}\n`);
+  assert.deepEqual(seen(), ['one']);
+  const next = row('été');
+  const bytes = Buffer.from(next);
+  const cut = bytes.indexOf(Buffer.from('é')) + 1; // in the middle of a character
+  fs.appendFileSync(file, bytes.subarray(0, cut));
+  assert.deepEqual(seen(), ['one']);
+  fs.appendFileSync(file, bytes.subarray(cut));
+  assert.deepEqual(seen(), ['one', 'été']);
+  fs.writeFileSync(file, row('new'));
+  assert.deepEqual(seen(), ['new']);
+  const big = path.join(tmp(), 'big.jsonl');
+  fs.writeFileSync(big, row('a'.repeat(500)) + row('b'));
+  assert.deepEqual(data.readTranscript(big, 200).items.map((i) => i.text), ['b']);
+});
+
 test('session state', () => {
   const s = data.deriveState;
   assert.equal(s({ status: 'busy', pid: 1 }, true), 'needs_you');

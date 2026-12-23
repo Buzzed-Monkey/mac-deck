@@ -17,7 +17,7 @@
 * { box-sizing: border-box; margin: 0; padding: 0; }
 [hidden] { display: none !important; }
 html, body { height: 100%; overflow: hidden; background: var(--bg); color: var(--ph); }
-body { display: flex; flex-direction: column; font: 18px/1.15 VT323, var(--mono); -webkit-text-size-adjust: 100%; -webkit-tap-highlight-color: rgba(147, 236, 201, .15); }
+body { text-rendering: optimizeSpeed; display: flex; flex-direction: column; font: 18px/1.15 VT323, var(--mono); -webkit-text-size-adjust: 100%; -webkit-tap-highlight-color: rgba(147, 236, 201, .15); }
 /* static scanlines */
 body::after {
   content: ""; position: fixed; top: 0; right: 0; bottom: 0; left: 0; pointer-events: none; z-index: 9;

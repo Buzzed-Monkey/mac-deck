@@ -214,7 +214,7 @@ export function createServer({ home = HOME, claudeDir = CLAUDE_DIR, listAgents =
     for (const item of pending.values()) if (!byId.has(item.sessionId)) byId.set(item.sessionId, { pid: true });
     const sessions = [...byId].map(([id, agent]) =>
       buildSession(id, agent, [...pending.values()].filter((p) => p.sessionId === id), statuses.get(id), now));
-    return { limits: data.selectLimits([...statuses.values()], now), sessions, pending: publicPending(), now };
+    return { limits: data.selectLimits([...statuses.values()], now), sessions, pending: publicPending(), now, tz: new Date(now).getTimezoneOffset() };
   }
 
   function feedFor(session, agentId) {

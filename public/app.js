@@ -55,7 +55,8 @@ function visibleText(value) {
 }
 
 const folder = (cwd) => String(cwd || '').split('/').filter(Boolean).pop() || '';
-const clockTime = (ms) => new Date(ms).toTimeString().slice(0, 5);
+// Server time shown in the Mac's timezone: this old Chrome has outdated timezone rules.
+const clockTime = (ms) => new Date(ms - deck.tz * 60000).toISOString().slice(11, 16);
 const two = (n) => ('0' + n).slice(-2);
 
 function countdown(resetsAt) {
@@ -128,7 +129,7 @@ async function poll() {
       clear(view);
       add(view, el('p', 'empty', 'Not paired. On the Mac, run: node deck.mjs open'));
     } else {
-      link.textContent = seenAt ? 'Link lost. Showing data from ' + clockTime(seenAt) : 'Link lost. Is the server running on the Mac?';
+      link.textContent = seenAt ? 'Link lost. Showing data from ' + clockTime(seenAt + offset) : 'Link lost. Is the server running on the Mac?';
       link.hidden = false;
       view.classList.add('lost');
     }
@@ -274,7 +275,7 @@ function deckScreen() {
       week.set(limits.sevenDay);
       const stale = limits.asOf && deck.now - limits.asOf > 10 * 60000;
       setText(asof, limits.asOf
-        ? 'limits as of ' + clockTime(limits.asOf - offset) + (stale ? ', stale until Claude replies again' : '')
+        ? 'limits as of ' + clockTime(limits.asOf) + (stale ? ', stale until Claude replies again' : '')
         : 'No limit data yet. It arrives with the next reply in a terminal session.');
       const total = new Array(60).fill(0);
       deck.sessions.forEach((s) => s.activity.forEach((n, i) => { total[i] += n; }));
@@ -372,7 +373,10 @@ function sessionScreen(route) {
     update() {
       if (!detail || detail.key !== route.key) return;
       if (detail.missing) {
-        setText(title, 'Session not found');
+        head.className = 'sess-head';
+        setText(title, 'Session closed');
+        setText(sub, 'It is no longer in Claude\u2019s list.');
+        setText(state, '');
         clear(pin);
         return;
       }
