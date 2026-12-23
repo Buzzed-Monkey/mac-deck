@@ -19,7 +19,8 @@ Delete that file and restart the server to revoke a paired browser.
 
 - Usage limits update only when an interactive Claude Code session replies.
 - A question typed as plain text, or any prompt without a hook, is answered on the Mac.
-- Only the last 1 MB of each transcript is read.
+- The first read of a transcript covers its last 32 MB, and the feed shows the last 150 items.
+- USB only: Android 7.1 refuses `adb reverse` over Wi-Fi.
 - Reduced-motion settings are honoured from Chrome 74; older phones always animate.
 
 Settings: `DECK_PORT` (4747), `DECK_HOME` (~/.claude-deck), `CLAUDE_CONFIG_DIR` (~/.claude),
