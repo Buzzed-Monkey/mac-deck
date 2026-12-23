@@ -123,7 +123,7 @@ export function buildDecision(item, { behavior, answers, message }) {
   };
 }
 
-export function createServer({ home = HOME, claudeDir = CLAUDE_DIR, listAgents = claudeAgents } = {}) {
+export function createServer({ home = HOME, claudeDir = CLAUDE_DIR, listAgents = claudeAgents, sweepMs = 2000 } = {}) {
   const key = loadKey(home);
   const pending = new Map();
   let agentsAt = 0;
@@ -141,7 +141,38 @@ export function createServer({ home = HOME, claudeDir = CLAUDE_DIR, listAgents =
     return agentsNow;
   }
 
-  const publicPending = () => [...pending.values()].map(({ res, cwd, ...item }) => item);
+  // Claude kills the hook when the Mac dialog is cancelled, but leaves it running when the Mac dialog
+  // is accepted. So also drop an item once its call has a result or its session stopped waiting.
+  async function sweep() {
+    if (!pending.size) return;
+    const list = await agents();
+    for (const item of [...pending.values()]) {
+      const agent = list.find((a) => a && a.sessionId === item.sessionId);
+      // Two misses in a row, after a grace period: the status can lag behind the dialog.
+      const waiting = !agent || agent.status === 'waiting' || Date.now() - item.createdAt < 3000;
+      item.misses = waiting ? 0 : item.misses + 1;
+      if (item.misses >= 2 || settled(item)) {
+        pending.delete(item.id);
+        item.res.destroy();
+      }
+    }
+  }
+
+  function settled(item) {
+    const main = data.findTranscript(claudeDir, item.sessionId);
+    if (!main) return false;
+    const file = item.agentId ? path.join(main.replace(/\.jsonl$/, ''), 'subagents', `agent-${item.agentId}.jsonl`) : main;
+    try {
+      return data.toolSettled(data.readTail(file), item.tool, item.input, item.createdAt);
+    } catch {
+      return false;
+    }
+  }
+
+  const sweeper = setInterval(() => sweep().catch((e) => console.error('sweep:', e)), sweepMs);
+  sweeper.unref();
+
+  const publicPending = () => [...pending.values()].map(({ res, cwd, misses, agentId, ...item }) => item);
 
   function buildSession(id, agent, items, status, now) {
     const transcript = data.findTranscript(claudeDir, id);
@@ -204,8 +235,8 @@ export function createServer({ home = HOME, claudeDir = CLAUDE_DIR, listAgents =
     if (res.destroyed) return;
     const id = crypto.randomUUID();
     const kind = tool === 'AskUserQuestion' ? 'question' : tool === 'ExitPlanMode' ? 'plan' : 'permission';
-    pending.set(id, { id, sessionId, kind, tool, input, createdAt: Date.now(), cwd: String(body.cwd || ''), res });
-    // Claude kills the hook when the Mac dialog is answered first; the closed socket is our signal.
+    pending.set(id, { id, sessionId, kind, tool, input, createdAt: Date.now(), cwd: String(body.cwd || ''), res, misses: 0,
+      agentId: data.ID_RE.test(String(body.agent_id)) ? body.agent_id : null });
     res.on('close', () => pending.delete(id));
   }
 
@@ -272,6 +303,7 @@ export function createServer({ home = HOME, claudeDir = CLAUDE_DIR, listAgents =
       if (!res.headersSent) reply(res, 500, { error: 'server error' });
     });
   });
+  server.on('close', () => clearInterval(sweeper));
   return server;
 }
 

@@ -84,12 +84,12 @@ test('usb device selection ignores network and unauthorized entries', () => {
   assert.equal(usbSerial('List of devices attached\n'), null);
 });
 
-async function start() {
+async function start(agent = {}) {
   const home = tmp();
   const claudeDir = tmp();
   fs.mkdirSync(path.join(claudeDir, 'projects', 'p'), { recursive: true });
   const server = createServer({ home, claudeDir, listAgents: async () => [
-    { sessionId: 's1', cwd: '/x/proj', pid: 1, status: 'idle', kind: 'interactive' }] });
+    { sessionId: 's1', cwd: '/x/proj', pid: 1, status: 'waiting', kind: 'interactive', ...agent }], sweepMs: 30 });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const port = server.address().port;
   const key = fs.readFileSync(path.join(home, 'key'), 'utf8');
@@ -205,6 +205,33 @@ test('killing the hook drops the pending item', async (t) => {
   h.child.kill();
   await s.until((d) => d.pending.length === 0);
   assert.equal((await s.answer({ id, behavior: 'allow' })).status, 409);
+});
+
+test('accepting on the Mac drops the pending item once its call has a result', async (t) => {
+  const s = await start();
+  t.after(s.stop);
+  const h = s.hook('Bash', { command: 'x' });
+  await h.item();
+  const file = path.join(s.claudeDir, 'projects', 'p', 's1.jsonl');
+  const row = (content) => `${line({ type: 'user', timestamp: new Date().toISOString(), message: { content } })}\n`;
+  const use = (id, command) => ({ type: 'tool_use', id, name: 'Bash', input: { command } });
+  const result = (id) => ({ type: 'tool_result', tool_use_id: id, content: 'ok' });
+  fs.writeFileSync(file, row([use('t0', 'other'), use('t1', 'x')]) + row([result('t0')]));
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal((await s.deck()).pending.length, 1, 'another call finishing must not drop it');
+  fs.appendFileSync(file, row([result('t1')]));
+  await s.until((d) => d.pending.length === 0);
+  assert.equal(await h.out, '');
+});
+
+test('a session that is no longer waiting drops its pending item after the grace period', async (t) => {
+  const s = await start({ status: 'busy' });
+  t.after(s.stop);
+  const h = s.hook('Bash', { command: 'x' });
+  await h.item();
+  await new Promise((r) => setTimeout(r, 1000));
+  assert.equal((await s.deck()).pending.length, 1);
+  assert.equal(await h.out, '');
 });
 
 test('hook stays silent when the server is down or drops it', async (t) => {

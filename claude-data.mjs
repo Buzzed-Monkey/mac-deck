@@ -2,6 +2,7 @@
 // The transcript format is undocumented, so everything unknown is skipped.
 import fs from 'node:fs';
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 
 export const ID_RE = /^[A-Za-z0-9_-]{1,80}$/;
 const TAIL_BYTES = 1024 * 1024;
@@ -67,28 +68,50 @@ export function parseTranscript(text) {
   return { items: items.slice(-FEED_MAX), times };
 }
 
+// True once the newest call matching this tool and input, made around `since`, has its result.
+export function toolSettled(text, tool, input, since) {
+  let id = null;
+  const results = new Set();
+  for (const line of text.split('\n')) {
+    let o;
+    try { o = JSON.parse(line); } catch { continue; }
+    const blocks = o && o.message && o.message.content;
+    if (!Array.isArray(blocks) || !(Date.parse(o.timestamp) >= since - 60000)) continue;
+    for (const b of blocks) {
+      if (!b) continue;
+      if (b.type === 'tool_use' && b.name === tool && isDeepStrictEqual(b.input, input)) id = b.id;
+      if (b.type === 'tool_result') results.add(b.tool_use_id);
+    }
+  }
+  return id !== null && results.has(id);
+}
+
+// shortcut: only the last 1 MB is read, so feed and activity of a very busy hour can be partial.
+export function readTail(file, size = fs.statSync(file).size) {
+  const start = Math.max(0, size - TAIL_BYTES);
+  const buf = Buffer.alloc(size - start);
+  const fd = fs.openSync(file, 'r');
+  try {
+    const text = buf.toString('utf8', 0, fs.readSync(fd, buf, 0, buf.length, start));
+    return start > 0 ? text.slice(text.indexOf('\n') + 1) : text;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 const cache = new Map();
 
 export function readTranscript(file) {
-  let fd;
   try {
     const st = fs.statSync(file);
     const hit = cache.get(file);
     if (hit && hit.size === st.size && hit.mtime === st.mtimeMs) return hit.data;
-    // shortcut: only the last 1 MB is read, so feed and activity of a very busy hour can be partial.
-    const start = Math.max(0, st.size - TAIL_BYTES);
-    const buf = Buffer.alloc(st.size - start);
-    fd = fs.openSync(file, 'r');
-    const read = fs.readSync(fd, buf, 0, buf.length, start);
-    let text = buf.toString('utf8', 0, read);
-    if (start > 0) text = text.slice(text.indexOf('\n') + 1);
+    const text = readTail(file, st.size);
     const data = parseTranscript(text);
     cache.set(file, { size: st.size, mtime: st.mtimeMs, data });
     return data;
   } catch {
     return { items: [], times: [] };
-  } finally {
-    if (fd !== undefined) fs.closeSync(fd);
   }
 }
 
