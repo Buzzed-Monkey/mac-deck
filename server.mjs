@@ -62,6 +62,12 @@ function claudeAgents() {
   });
 }
 
+function pendingSummary(item) {
+  if (item.kind === 'plan') return 'Plan ready for review';
+  const first = item.kind === 'question' && Array.isArray(item.input.questions) && item.input.questions[0];
+  return first ? data.oneLine(`Asks: ${first.question}`) : data.toolSummary(item.tool, item.input);
+}
+
 function reply(res, status, body) {
   res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
   res.end(JSON.stringify(body));
@@ -156,7 +162,7 @@ export function createServer({ home = HOME, claudeDir = CLAUDE_DIR, listAgents =
       kind: String(agent.kind || 'interactive'),
       state,
       waitingFor: agent.waitingFor ? String(agent.waitingFor) : null,
-      doing: items[0] ? data.toolSummary(items[0].tool, items[0].input) : last ? data.clip(last.text.replace(/\s+/g, ' '), 140) : '',
+      doing: items[0] ? pendingSummary(items[0]) : last ? data.oneLine(last.text) : '',
       contextPct: Number.isFinite(context) ? context : null,
       subagents: subagents.map(({ file, mtime, ...sub }) => sub),
       activity: data.activityCounts(times, now),

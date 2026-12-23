@@ -1,0 +1,591 @@
+/* Chrome 56: no modules, ?., ??, object spread, optional catch binding, padStart or AbortController.
+   All session data goes in through textContent, never as HTML. */
+'use strict';
+
+const view = document.getElementById('view');
+const POLL_MS = 2000;
+const GUARD_MS = 600;
+const STATE_WORD = { needs_you: 'needs you', working: 'working', idle: 'idle', done: 'done', failed: 'failed', stopped: 'stopped' };
+const STATE_ORDER = ['needs_you', 'working', 'idle', 'failed', 'done', 'stopped'];
+// Characters that are invisible or reorder text would let a command read differently from what runs.
+const UNSAFE = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g;
+
+let deck = null;
+let detail = null; // { key, session, feed }
+let offset = 0; // server clock minus phone clock
+let seenAt = 0;
+let screen = null; // the current view: { key, update() }
+let timer = null;
+let polling = false;
+let again = false;
+let noticeTimer = null;
+const cards = new Map(); // pending id -> card, kept so typed text survives polls and navigation
+const answered = new Set();
+
+function el(tag, cls, text) {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function add(parent) {
+  for (let i = 1; i < arguments.length; i += 1) if (arguments[i]) parent.appendChild(arguments[i]);
+  return parent;
+}
+
+function clear(node) {
+  while (node.firstChild) node.removeChild(node.firstChild);
+}
+
+// Rebuild a node only when its data changed.
+function changed(node, value) {
+  const sig = JSON.stringify(value);
+  if (node.sig === sig) return false;
+  node.sig = sig;
+  return true;
+}
+
+function setText(node, text) {
+  if (node.textContent !== text) node.textContent = text;
+}
+
+function visibleText(value) {
+  return String(value).replace(/\r\n/g, '\n').replace(UNSAFE, (c) => '\\u' + ('000' + c.charCodeAt(0).toString(16)).slice(-4));
+}
+
+const folder = (cwd) => String(cwd || '').split('/').filter(Boolean).pop() || '';
+const clockTime = (ms) => new Date(ms).toTimeString().slice(0, 5);
+const two = (n) => ('0' + n).slice(-2);
+
+function countdown(resetsAt) {
+  const s = Math.floor((resetsAt * 1000 - Date.now() - offset) / 1000);
+  if (s <= 0) return 'resetting';
+  if (s >= 86400) return 'resets in ' + Math.floor(s / 86400) + 'd ' + Math.floor(s % 86400 / 3600) + 'h';
+  return 'resets in ' + Math.floor(s / 3600) + 'h ' + two(Math.floor(s % 3600 / 60)) + 'm ' + two(s % 60) + 's';
+}
+
+function notice(text) {
+  const node = document.getElementById('notice');
+  node.textContent = text;
+  node.hidden = false;
+  clearTimeout(noticeTimer);
+  noticeTimer = setTimeout(() => { node.hidden = true; }, 4000);
+}
+
+/* ---------- network ---------- */
+
+function api(url, options) {
+  // Chrome 56 sends no cookies unless credentials is set.
+  const request = fetch(url, Object.assign({ credentials: 'same-origin', cache: 'no-store' }, options));
+  const slow = new Promise((resolve, reject) => setTimeout(() => reject(new Error('timeout')), 8000));
+  return Promise.race([request, slow]);
+}
+
+async function getJson(url) {
+  const res = await api(url);
+  if (!res.ok) {
+    const error = new Error('HTTP ' + res.status);
+    error.status = res.status;
+    throw error;
+  }
+  return res.json();
+}
+
+async function poll() {
+  if (polling) {
+    again = true;
+    return;
+  }
+  clearTimeout(timer);
+  if (document.visibilityState === 'hidden') return;
+  polling = true;
+  const link = document.getElementById('link');
+  try {
+    deck = await getJson('/api/deck');
+    offset = deck.now - Date.now();
+    seenAt = Date.now();
+    const route = parseRoute();
+    if (route.id) {
+      const url = '/api/session/' + route.id + (route.agent ? '?agent=' + route.agent : '');
+      try {
+        detail = Object.assign({ key: route.key }, await getJson(url));
+      } catch (e) {
+        if (e.status !== 404) throw e;
+        detail = { key: route.key, missing: true };
+      }
+    }
+    link.hidden = true;
+    view.classList.remove('lost');
+    dropAnswered();
+    render();
+  } catch (e) {
+    if (e.status === 401 || e.status === 403) {
+      deck = null;
+      screen = null;
+      link.hidden = true;
+      clear(view);
+      add(view, el('p', 'empty', 'Not paired. On the Mac, run: node deck.mjs open'));
+    } else {
+      link.textContent = seenAt ? 'Link lost. Showing data from ' + clockTime(seenAt) : 'Link lost. Is the server running on the Mac?';
+      link.hidden = false;
+      view.classList.add('lost');
+    }
+  }
+  polling = false;
+  timer = setTimeout(poll, again ? 0 : POLL_MS);
+  again = false;
+}
+
+// A card whose pending item is gone was answered somewhere else.
+function dropAnswered() {
+  const live = new Set(deck.pending.map((p) => p.id));
+  cards.forEach((card, id) => {
+    if (live.has(id)) return;
+    if (document.body.contains(card.node)) notice('Answered or cancelled on the Mac.');
+    cards.delete(id);
+  });
+}
+
+const openPending = () => deck.pending.filter((p) => !answered.has(p.id)).sort((a, b) => a.createdAt - b.createdAt);
+
+/* ---------- routing ---------- */
+
+function parseRoute() {
+  const m = /^#\/s\/([A-Za-z0-9_-]{1,80})(?:\/a\/([A-Za-z0-9_-]{1,80}))?$/.exec(location.hash);
+  return m ? { id: m[1], agent: m[2] || null, key: m[1] + '/' + (m[2] || '') } : { id: null, agent: null, key: 'deck' };
+}
+
+function render() {
+  if (!deck) return;
+  const need = deck.sessions.filter((s) => s.state === 'needs_you').length;
+  const needNode = document.getElementById('need');
+  setText(needNode, need + ' need you');
+  needNode.className = need ? 'hot' : '';
+  setText(document.getElementById('busy'), deck.sessions.filter((s) => s.state === 'working').length + ' working');
+  const route = parseRoute();
+  if (!screen || screen.key !== route.key) {
+    document.body.classList.remove('asking');
+    clear(view);
+    screen = route.id ? sessionScreen(route) : deckScreen();
+    screen.key = route.key;
+  }
+  screen.update();
+}
+
+/* ---------- deck ---------- */
+
+function gauge(name) {
+  const node = el('div', 'gauge');
+  const num = el('div', 'gauge-num');
+  const reset = el('div', 'gauge-reset');
+  const segs = el('div', 'segs');
+  for (let i = 0; i < 25; i += 1) add(segs, el('i'));
+  add(node, add(el('div', 'gauge-head'), num, add(el('div', 'grow'), el('div', 'gauge-name', name), reset)), segs);
+  let limit = null;
+  return {
+    node,
+    tick() { setText(reset, limit ? countdown(limit.resetsAt) : 'no data'); },
+    set(value) {
+      limit = value;
+      const pct = value ? Math.round(value.pct) : 0;
+      setText(num, value ? pct + '%' : '--%');
+      node.className = 'gauge' + (!value ? ' none' : pct >= 90 ? ' full' : '');
+      const lit = Math.min(25, Math.ceil(pct / 4));
+      for (let i = 0; i < 25; i += 1) segs.childNodes[i].className = i < lit ? 'on' : '';
+      this.tick();
+    },
+  };
+}
+
+function drawTrace(canvas, counts) {
+  const ratio = window.devicePixelRatio || 1;
+  const w = canvas.clientWidth;
+  const h = canvas.clientHeight;
+  if (!w || !h) return;
+  canvas.width = w * ratio;
+  canvas.height = h * ratio;
+  const g = canvas.getContext('2d');
+  g.scale(ratio, ratio);
+  g.strokeStyle = '#132821';
+  g.lineWidth = 1;
+  g.beginPath();
+  for (let i = 1; i < 6; i += 1) { g.moveTo(Math.round(w * i / 6) + 0.5, 0); g.lineTo(Math.round(w * i / 6) + 0.5, h); }
+  g.moveTo(0, Math.round(h / 2) + 0.5);
+  g.lineTo(w, Math.round(h / 2) + 0.5);
+  g.stroke();
+  const top = Math.max(4, Math.max.apply(null, counts));
+  g.strokeStyle = '#93ecc9';
+  g.shadowColor = '#93ecc9';
+  g.shadowBlur = 6;
+  g.lineWidth = 1.5;
+  g.lineJoin = 'round';
+  g.beginPath();
+  counts.forEach((count, i) => {
+    const x = i * w / (counts.length - 1);
+    const y = h - 5 - Math.sqrt(count / top) * (h - 10);
+    if (i) g.lineTo(x, y); else g.moveTo(x, y);
+  });
+  g.stroke();
+}
+
+function fillRow(row, s) {
+  row.className = 'row ' + s.state;
+  clear(row);
+  const running = s.subagents.filter((a) => a.running).length;
+  const meta = el('div', 'meta');
+  if (s.contextPct !== null) {
+    const mini = el('span', 'mini');
+    for (let i = 0; i < 10; i += 1) add(mini, el('i', i < Math.round(s.contextPct / 10) ? 'on' : ''));
+    add(meta, el('span', '', 'context'), mini, el('span', '', Math.round(s.contextPct) + '%'));
+  }
+  if (running) add(meta, el('span', 'agents', running + (running === 1 ? ' agent running' : ' agents running')));
+  const doing = s.state === 'needs_you' && s.waitingFor && !s.doing ? s.waitingFor : s.doing;
+  add(row,
+    add(el('div', 'line'), el('span', 'grow name', s.name), el('span', 'state', STATE_WORD[s.state])),
+    add(el('div', 'doing grow'), el('b', '', folder(s.cwd)), document.createTextNode(doing)),
+    meta.firstChild ? meta : null);
+}
+
+function deckScreen() {
+  const root = el('div', 'deck');
+  const meters = el('section', 'meters');
+  const five = gauge('5-hour limit');
+  const week = gauge('weekly limit');
+  const asof = el('p', 'asof');
+  const canvas = el('canvas');
+  const peak = el('span');
+  add(meters, five.node, week.node, asof,
+    add(el('div', 'scope'), canvas, el('div', 'sweep')),
+    add(el('div', 'scope-cap'), el('span', '', '60 min ago'), peak, el('span', '', 'now')));
+  const list = el('section', 'rows');
+  const empty = el('p', 'empty', 'No Claude sessions. Start one on the Mac and it shows up here.');
+  add(root, meters, list);
+  add(view, root);
+  const rows = new Map();
+  let counts = [];
+  return {
+    tick() { five.tick(); week.tick(); },
+    redraw() { drawTrace(canvas, counts); },
+    update() {
+      const limits = deck.limits;
+      five.set(limits.fiveHour);
+      week.set(limits.sevenDay);
+      const stale = limits.asOf && deck.now - limits.asOf > 10 * 60000;
+      setText(asof, limits.asOf
+        ? 'limits as of ' + clockTime(limits.asOf - offset) + (stale ? ', stale until Claude replies again' : '')
+        : 'No limit data yet. It arrives with the next reply in a terminal session.');
+      const total = new Array(60).fill(0);
+      deck.sessions.forEach((s) => s.activity.forEach((n, i) => { total[i] += n; }));
+      if (changed(canvas, total)) {
+        counts = total;
+        drawTrace(canvas, counts);
+        const max = Math.max.apply(null, total);
+        setText(peak, max ? 'activity, peak ' + max + '/min' : 'no activity');
+      }
+      const sorted = deck.sessions.slice().sort((a, b) =>
+        STATE_ORDER.indexOf(a.state) - STATE_ORDER.indexOf(b.state) || (b.startedAt || 0) - (a.startedAt || 0));
+      const live = new Set(sorted.map((s) => s.id));
+      rows.forEach((row, id) => {
+        if (live.has(id)) return;
+        list.removeChild(row);
+        rows.delete(id);
+      });
+      sorted.forEach((s, i) => {
+        let row = rows.get(s.id);
+        if (!row) {
+          row = el('a');
+          row.href = '#/s/' + s.id;
+          rows.set(s.id, row);
+        }
+        if (changed(row, [s.state, s.name, s.cwd, s.doing, s.waitingFor, s.contextPct, s.subagents.filter((a) => a.running).length])) fillRow(row, s);
+        if (list.childNodes[i] !== row) list.insertBefore(row, list.childNodes[i] || null);
+      });
+      if (sorted.length) { if (empty.parentNode) list.removeChild(empty); } else add(list, empty);
+    },
+  };
+}
+
+/* ---------- session ---------- */
+
+function sessionScreen(route) {
+  const head = el('header', 'sess-head');
+  const back = el('button', 'back', '< back');
+  back.onclick = () => {
+    location.hash = route.agent ? '#/s/' + route.id : '#/';
+  };
+  const title = el('h2', 'grow');
+  const sub = el('p', 'grow');
+  const state = el('span', 'state');
+  add(head, back, add(el('div', 'title'), title, sub), state);
+  const pin = el('section', 'pin');
+  const subs = el('div', 'subs');
+  const feed = el('div', 'feed');
+  const body = add(el('div', 'sess-body'), pin, add(el('div', 'stream'), subs, feed));
+  add(view, head, body);
+  const items = new Map();
+  let showEnded = false;
+
+  function drawSubs(session) {
+    if (!changed(subs, [session.subagents, showEnded])) return;
+    clear(subs);
+    const ended = session.subagents.filter((a) => !a.running);
+    session.subagents.filter((a) => a.running || showEnded).forEach((a) => {
+      const link = el('a', 'sub' + (a.running ? '' : ' ended'));
+      link.href = '#/s/' + route.id + '/a/' + a.id;
+      add(link, add(el('div', 'grow'), el('div', 'grow', a.description || a.type), el('small', '', a.type)),
+        el('span', 'state', a.running ? 'running' : 'ended'));
+      add(subs, link);
+    });
+    if (ended.length) {
+      const toggle = el('button', 'sub ended', (showEnded ? 'hide ' : 'show ') + ended.length + ' ended ' + (ended.length === 1 ? 'agent' : 'agents'));
+      toggle.onclick = () => { showEnded = !showEnded; drawSubs(session); };
+      add(subs, toggle);
+    }
+  }
+
+  function drawFeed(list, stick) {
+    const live = new Set(list.map((i) => i.key));
+    let removed = 0;
+    if (!items.size) clear(feed);
+    items.forEach((node, key) => {
+      if (live.has(key)) return;
+      removed += node.offsetHeight;
+      feed.removeChild(node);
+      items.delete(key);
+    });
+    list.forEach((i) => {
+      if (items.has(i.key)) return;
+      const node = el('div', 'item ' + i.who);
+      if (i.who === 'you' || i.who === 'claude') add(node, el('span', 'who', i.who === 'you' && route.agent ? 'task' : i.who));
+      add(node, el('pre', '', visibleText(i.text)));
+      items.set(i.key, node);
+      add(feed, node);
+    });
+    if (!items.size && !feed.firstChild) add(feed, el('p', 'empty', 'Nothing in the transcript yet.'));
+    if (stick) feed.scrollTop = feed.scrollHeight;
+    else feed.scrollTop -= removed;
+  }
+
+  return {
+    update() {
+      if (!detail || detail.key !== route.key) return;
+      if (detail.missing) {
+        setText(title, 'Session not found');
+        clear(pin);
+        return;
+      }
+      const s = detail.session;
+      const agent = route.agent && s.subagents.find((a) => a.id === route.agent);
+      head.className = 'sess-head ' + s.state;
+      setText(title, agent ? agent.description || agent.type : s.name);
+      setText(sub, agent ? 'agent of ' + s.name : folder(s.cwd) + (s.contextPct === null ? '' : ', context ' + Math.round(s.contextPct) + '%'));
+      setText(state, agent ? (agent.running ? 'running' : 'ended') : STATE_WORD[s.state]);
+      const stick = !items.size || feed.scrollHeight - feed.scrollTop - feed.clientHeight < 24;
+      drawPin(pin, s);
+      if (!route.agent) drawSubs(s);
+      drawFeed(detail.feed, stick);
+    },
+  };
+}
+
+/* ---------- pending ---------- */
+
+function drawPin(pin, session) {
+  const waiting = openPending().filter((p) => p.sessionId === session.id);
+  document.body.classList.toggle('asking', waiting.length > 0);
+  if (!waiting.length) {
+    const elsewhere = session.state === 'needs_you' && !deck.pending.some((p) => p.sessionId === session.id);
+    if (!changed(pin, elsewhere ? ['mac', session.waitingFor] : null)) return;
+    clear(pin);
+    if (elsewhere) {
+      const note = el('div', 'elsewhere', 'Answer this one on the Mac');
+      if (session.waitingFor) add(note, el('small', '', 'waiting for ' + session.waitingFor));
+      add(pin, note);
+    }
+    return;
+  }
+  const item = waiting[0];
+  let card = cards.get(item.id);
+  if (!card) {
+    card = buildCard(item, session);
+    cards.set(item.id, card);
+  }
+  setText(card.more, waiting.length > 1 ? (waiting.length - 1) + ' more waiting after this one' : '');
+  pin.sig = undefined;
+  if (pin.firstChild !== card.node) {
+    clear(pin);
+    add(pin, card.node);
+    arm(card);
+  }
+  card.hint();
+}
+
+// Ignore taps just after a card appears, so a shifting screen cannot approve anything by accident.
+function arm(card) {
+  card.born = Date.now();
+  card.node.classList.add('arming');
+  setTimeout(() => card.node.classList.remove('arming'), GUARD_MS);
+}
+
+const tooSoon = (card) => Date.now() - card.born < GUARD_MS;
+
+const LABELS = { old_string: 'old text', new_string: 'new text', file_path: 'file', plan: 'plan' };
+const FIRST = ['plan', 'command', 'file_path', 'notebook_path', 'old_string', 'new_string', 'content'];
+
+// Every key of the input, in full. Nothing is hidden or shortened on an approval screen.
+function fields(parent, input) {
+  const rank = (k) => (FIRST.indexOf(k) + 1) || FIRST.length + 1;
+  Object.keys(input).sort((a, b) => rank(a) - rank(b)).forEach((key) => {
+    const value = input[key];
+    const box = el('div', 'field' + (key === 'old_string' ? ' old' : key === 'new_string' ? ' new' : ''));
+    add(box, el('div', 'label', LABELS[key] || visibleText(key)));
+    if (Array.isArray(value) && value.length && value.every((v) => v && typeof v === 'object' && !Array.isArray(v))) {
+      value.forEach((v) => {
+        const nested = el('div', 'nested');
+        fields(nested, v);
+        add(box, nested);
+      });
+    } else {
+      add(box, el('pre', '', visibleText(typeof value === 'string' ? value : JSON.stringify(value, null, 2))));
+    }
+    add(parent, box);
+  });
+}
+
+function questionForm(card, body, questions, onChange) {
+  const picks = [];
+  questions.forEach((q) => {
+    const selected = new Set();
+    const box = el('div', 'q');
+    add(box, el('div', 'label', (q.header || 'question') + (q.multiSelect ? ' (pick any)' : '')), el('p', 'ask', visibleText(q.question)));
+    const other = el('textarea');
+    other.rows = 2;
+    other.placeholder = q.multiSelect ? 'Add your own answer' : 'Or type your own answer';
+    other.setAttribute('aria-label', 'Your own answer to: ' + q.question);
+    const buttons = (q.options || []).map((option) => {
+      const b = el('button', 'opt', visibleText(option.label));
+      if (option.description) add(b, el('small', '', visibleText(option.description)));
+      if (option.preview) add(b, el('pre', '', visibleText(option.preview)));
+      b.onclick = () => {
+        if (tooSoon(card)) return;
+        if (!q.multiSelect) selected.clear();
+        if (selected.has(option.label) && q.multiSelect) selected.delete(option.label);
+        else selected.add(option.label);
+        sync();
+      };
+      add(box, b);
+      return { b, label: option.label };
+    });
+    function sync() {
+      buttons.forEach((x) => x.b.setAttribute('aria-pressed', String(selected.has(x.label))));
+      other.classList.toggle('on', Boolean(other.value.trim()) && (q.multiSelect || !selected.size));
+      onChange();
+    }
+    other.oninput = () => {
+      if (!q.multiSelect) selected.clear();
+      sync();
+    };
+    buttons.forEach((x) => x.b.setAttribute('aria-pressed', 'false'));
+    add(box, other);
+    add(body, box);
+    picks.push({
+      question: q.question,
+      value() {
+        const typed = other.value.trim();
+        if (!q.multiSelect) return selected.size ? Array.from(selected)[0] : typed;
+        return Array.from(selected).concat(typed || []).join(', ');
+      },
+    });
+  });
+  return picks;
+}
+
+function buildCard(item, session) {
+  const card = { born: 0, node: el('article', 'card'), more: el('p') };
+  const titles = { question: 'Claude is asking', plan: 'Plan ready for review', permission: 'Allow ' + item.tool + '?' };
+  const head = add(el('div', 'card-head'), el('h3', '', visibleText(titles[item.kind])),
+    el('p', '', visibleText('in ' + (session.cwd || 'an unknown folder'))), card.more);
+  const body = el('div', 'card-body');
+  const hint = el('div', 'hint', 'more below, scroll to read it all');
+  const actions = el('div', 'actions');
+  add(card.node, head, body, add(el('div', 'card-foot'), hint, actions));
+
+  card.hint = () => hint.classList.toggle('show', body.scrollHeight - body.scrollTop - body.clientHeight > 4);
+  body.onscroll = card.hint;
+
+  let busy = false;
+  let ready = () => true;
+  const buttons = [];
+  const refresh = () => buttons.forEach((b) => { b.disabled = busy || (b.classList.contains('go') && !ready()); });
+
+  function button(label, cls, done, answer) {
+    const b = el('button', 'act ' + cls, label);
+    b.onclick = async () => {
+      if (tooSoon(card) || busy) return;
+      busy = true;
+      refresh();
+      try {
+        const res = await api('/api/answer', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(Object.assign({ id: item.id }, answer())),
+        });
+        if (!res.ok && res.status !== 409) throw new Error('HTTP ' + res.status);
+        answered.add(item.id);
+        cards.delete(item.id);
+        notice(res.ok ? done : 'Already answered on the Mac.');
+        render();
+        poll();
+      } catch (e) {
+        busy = false;
+        refresh();
+        notice('Not sent (' + e.message + '). Try again or answer on the Mac.');
+      }
+    };
+    buttons.push(b);
+    add(actions, b);
+  }
+
+  if (item.kind === 'question' && Array.isArray(item.input.questions)) {
+    let picks = [];
+    ready = () => picks.length > 0 && picks.every((p) => p.value());
+    picks = questionForm(card, body, item.input.questions, refresh);
+    button('Send answer', 'go', 'Answer sent.', () => {
+      const answers = {};
+      picks.forEach((p) => { answers[p.question] = p.value(); });
+      return { behavior: 'allow', answers };
+    });
+  } else if (item.kind === 'plan') {
+    fields(body, item.input);
+    button('Keep planning', '', 'Told Claude to keep planning.', () => ({ behavior: 'deny', message: 'Keep planning.' }));
+    button('Approve plan', 'go', 'Plan approved.', () => ({ behavior: 'allow' }));
+  } else {
+    fields(body, item.input);
+    button('Deny', '', 'Denied.', () => ({ behavior: 'deny' }));
+    button('Allow once', 'go', 'Allowed once.', () => ({ behavior: 'allow' }));
+  }
+  refresh();
+  return card;
+}
+
+/* ---------- events ---------- */
+
+window.addEventListener('hashchange', () => {
+  render();
+  poll();
+});
+window.addEventListener('resize', () => {
+  if (screen && screen.redraw) screen.redraw();
+  cards.forEach((card) => { if (document.body.contains(card.node)) card.hint(); });
+});
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') return;
+  cards.forEach((card) => { if (document.body.contains(card.node)) arm(card); });
+  poll();
+});
+setInterval(() => {
+  if (document.visibilityState !== 'hidden' && screen && screen.tick) screen.tick();
+}, 1000);
+if (document.fonts) document.fonts.ready.then(() => { if (screen && screen.redraw) screen.redraw(); });
+poll();

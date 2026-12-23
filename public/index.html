@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="theme-color" content="#040807">
+  <title>Claude Deck</title>
+  <link rel="manifest" href="/manifest.json">
+  <link rel="icon" href="/icon.png">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="top">
+    <h1>claude deck</h1>
+    <p class="counts"><span id="need"></span><span id="busy"></span></p>
+  </header>
+  <div class="bar">
+    <p id="link" class="link" role="status" hidden></p>
+    <p id="notice" class="notice" role="status" hidden></p>
+  </div>
+  <main id="view"><p class="empty">Connecting…</p></main>
+  <script src="/app.js"></script>
+</body>
+</html>

@@ -14,7 +14,8 @@ export function clip(text, max) {
   return s.length > max ? s.slice(0, max - 1) + '…' : s;
 }
 
-const oneLine = (s) => clip(String(s).replace(/\s+/g, ' ').trim(), 140);
+// For one-line previews: drop markdown marks and collapse whitespace.
+export const oneLine = (s) => clip(String(s).replace(/\*\*|`|^#+ /gm, '').replace(/\s+/g, ' ').trim(), 140);
 
 export function toolSummary(name, input) {
   const i = input && typeof input === 'object' ? input : {};
@@ -60,7 +61,7 @@ export function parseTranscript(text) {
         who = 'error';
         body = blockText(b.content).trim();
       }
-      if (body) items.push({ key: `${o.uuid || t}:${n}`, t, who, text: clip(body, 4000) });
+      if (body) items.push({ key: `${o.uuid || t}:${n}`, t, who, text: clip(body, who === 'error' ? 600 : 4000) });
     });
   }
   return { items: items.slice(-FEED_MAX), times };

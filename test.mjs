@@ -265,3 +265,12 @@ test('uninstall keeps later edits; a foreign status line stops install; no file 
   assert.throws(() => installSettings(file, home), /different statusLine/);
   assert.equal(fs.readFileSync(file, 'utf8'), foreign);
 });
+
+// The phone runs Chrome 56, and a modern test browser would not notice these.
+test('page files avoid what Chrome 56 lacks', () => {
+  const read = (f) => fs.readFileSync(path.join(root, 'public', f), 'utf8').replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$/gm, '');
+  const js = read('app.js');
+  assert.doesNotMatch(js, /\?\.|\?\?|\.\.\.[\w[{]|catch *\{|padStart|replaceChildren|fromEntries|\.flat\(|AbortController|^(import|export) |\.finally\(|innerHTML|,\s*\)/m);
+  assert.match(js, /credentials: 'same-origin'/); // Chrome 56 fetch sends no cookie by default
+  assert.doesNotMatch(read('style.css'), /grid|[^a-z-]gap:|\binset *:|[( :](min|max|clamp)\(|aspect-ratio|focus-visible/);
+});
