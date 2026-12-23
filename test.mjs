@@ -1,0 +1,229 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import http from 'node:http';
+import { execFile, execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import * as data from './claude-data.mjs';
+import { createServer, usbSerial } from './server.mjs';
+
+const root = path.dirname(fileURLToPath(import.meta.url));
+const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'deck-test-'));
+const line = (o) => JSON.stringify(o);
+
+test('transcript parser skips unknown, meta, command and cut lines', () => {
+  const at = '2026-01-01T00:00:00Z';
+  const text = [
+    line({ type: 'summary', summary: 'x' }),
+    'garbage',
+    'null',
+    line({ type: 'user', timestamp: at, isMeta: true, message: { content: 'meta' } }),
+    line({ type: 'user', timestamp: at, message: { content: '<command-name>/x</command-name>' } }),
+    line({ type: 'user', timestamp: at, message: { content: '<local-command-stdout>y' } }),
+    line({ type: 'user', uuid: 'u1', timestamp: at, message: { content: 'hello' } }),
+    line({ type: 'assistant', uuid: 'a1', timestamp: at, message: { content: [
+      { type: 'thinking', thinking: 'hm' },
+      { type: 'text', text: 'hi' },
+      { type: 'tool_use', name: 'Bash', input: { command: 'ls -l' } },
+    ] } }),
+    line({ type: 'user', uuid: 'u2', timestamp: at, message: { content: [
+      { type: 'tool_result', is_error: true, content: [{ type: 'text', text: 'boom' }] },
+      { type: 'tool_result', content: 'fine' },
+    ] } }),
+    '{"type":"assistant","message":{"content":"cu',
+  ].join('\n');
+  assert.deepEqual(data.parseTranscript(text).items.map((i) => [i.who, i.text]),
+    [['you', 'hello'], ['claude', 'hi'], ['tool', 'Bash: ls -l'], ['error', 'boom']]);
+});
+
+test('session state', () => {
+  const s = data.deriveState;
+  assert.equal(s({ status: 'busy', pid: 1 }, true), 'needs_you');
+  assert.equal(s({ status: 'waiting', pid: 1 }), 'needs_you');
+  assert.equal(s({ state: 'blocked' }), 'needs_you');
+  assert.equal(s({ status: 'busy', pid: 1, state: 'done' }), 'working');
+  assert.equal(s({ status: 'idle', pid: 1, state: 'done' }), 'done');
+  assert.equal(s({ status: 'idle', pid: 1 }), 'idle');
+  assert.equal(s({ state: 'failed' }), 'failed');
+  assert.equal(s({ state: 'stopped' }), 'stopped');
+  assert.equal(s({}), 'done');
+});
+
+test('limits take the latest window, then the highest use, and drop reset windows', () => {
+  const now = 1000000;
+  const st = (pct, resets, savedAt, week) => ({ savedAt, rate_limits: {
+    five_hour: { used_percentage: pct, resets_at: resets }, seven_day: week } });
+  const out = data.selectLimits([
+    st(90, 2000, 5), st(10, 3000, 1), st(40, 3000, 2), st(20, 3000, 9),
+    st(99, 500, 10, { used_percentage: 5, resets_at: 100 }), {}, null,
+  ], now);
+  assert.deepEqual(out, { fiveHour: { pct: 40, resetsAt: 3000 }, sevenDay: null, asOf: 2 });
+});
+
+test('running subagents need a live parent, no finished flag and a fresh transcript', () => {
+  const dir = tmp();
+  const subs = path.join(dir, 's1', 'subagents');
+  fs.mkdirSync(subs, { recursive: true });
+  for (const [id, meta] of [['a', {}], ['b', { finished: true }]]) {
+    fs.writeFileSync(path.join(subs, `agent-${id}.meta.json`), line({ agentType: 'x', description: id, ...meta }));
+    fs.writeFileSync(path.join(subs, `agent-${id}.jsonl`), '');
+  }
+  const t = path.join(dir, 's1.jsonl');
+  const running = (alive, later) => data.readSubagents(t, alive, Date.now() + later).filter((s) => s.running).map((s) => s.id);
+  assert.deepEqual(running(true, 0), ['a']);
+  assert.deepEqual(running(false, 0), []);
+  assert.deepEqual(running(true, 11 * 60000), []);
+});
+
+test('usb device selection ignores network and unauthorized entries', () => {
+  const out = 'List of devices attached\n192.0.2.4:5555\tdevice\nadb-X._adb-tls-connect._tcp\tdevice\nAAA\tunauthorized\nBBB\tdevice\n';
+  assert.equal(usbSerial(out), 'BBB');
+  assert.equal(usbSerial('List of devices attached\n'), null);
+});
+
+async function start() {
+  const home = tmp();
+  const claudeDir = tmp();
+  fs.mkdirSync(path.join(claudeDir, 'projects', 'p'), { recursive: true });
+  const server = createServer({ home, claudeDir, listAgents: async () => [
+    { sessionId: 's1', cwd: '/x/proj', pid: 1, status: 'idle', kind: 'interactive' }] });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const port = server.address().port;
+  const key = fs.readFileSync(path.join(home, 'key'), 'utf8');
+  const origin = `http://localhost:${port}`;
+
+  const call = (method, url, { headers = {}, body } = {}) => new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port, method, path: url, headers }, (res) => {
+      let text = '';
+      res.on('data', (c) => { text += c; });
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: text && text[0] === '{' ? JSON.parse(text) : text }));
+    });
+    req.on('error', reject);
+    req.end(body);
+  });
+  const cookie = { cookie: `claude_deck=${key}` };
+  const deck = async () => (await call('GET', '/api/deck', { headers: cookie })).body;
+  const answer = (body, headers = {}) => call('POST', '/api/answer', {
+    headers: { ...cookie, origin, 'content-type': 'application/json', ...headers }, body: line(body) });
+
+  async function until(check) {
+    for (let i = 0; i < 100; i += 1) {
+      const value = check(await deck());
+      if (value) return value;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    throw new Error('timed out');
+  }
+
+  // Runs the real hook.mjs against this server.
+  function hook(tool, input) {
+    let child;
+    const out = new Promise((resolve) => {
+      child = execFile(process.execPath, [path.join(root, 'hook.mjs')],
+        { env: { ...process.env, DECK_HOME: home, DECK_PORT: String(port) } },
+        (err, stdout) => resolve(stdout ? JSON.parse(stdout).hookSpecificOutput.decision : ''));
+      child.stdin.end(line({ session_id: 's1', cwd: '/x/proj', tool_name: tool, tool_input: input }));
+    });
+    return { child, out, item: () => until((d) => d.pending.find((p) => p.tool === tool)) };
+  }
+
+  const stop = () => { server.closeAllConnections(); server.close(); };
+  return { home, claudeDir, port, key, origin, call, cookie, deck, answer, until, hook, stop };
+}
+
+test('auth: key, cookie, Host, Origin, traversal', async (t) => {
+  const s = await start();
+  t.after(s.stop);
+  assert.equal(fs.statSync(path.join(s.home, 'key')).mode & 0o777, 0o600);
+  assert.equal(fs.statSync(s.home).mode & 0o777, 0o700);
+  assert.equal((await s.call('GET', '/api/deck')).status, 401);
+  assert.equal((await s.call('GET', '/api/deck', { headers: { cookie: 'claude_deck=no' } })).status, 401);
+  assert.equal((await s.call('POST', '/hook', { body: '{}' })).status, 401);
+  assert.equal((await s.call('GET', '/pair?k=no')).status, 401);
+  const paired = await s.call('GET', `/pair?k=${s.key}`);
+  assert.equal(paired.status, 302);
+  assert.match(paired.headers['set-cookie'][0], /HttpOnly; SameSite=Strict/);
+  for (const url of ['/', '/api/deck']) {
+    assert.equal((await s.call('GET', url, { headers: { ...s.cookie, host: `evil.test:${s.port}` } })).status, 403);
+  }
+  assert.equal((await s.answer({ id: 'x', behavior: 'allow' }, { origin: 'http://evil.test' })).status, 403);
+  assert.equal((await s.answer({ id: 'x', behavior: 'allow' }, { 'content-type': 'text/plain' })).status, 415);
+  for (const url of ['/api/session/..%2F..%2Fkey', '/api/session/../../key', '/../server.mjs', '/api/session/s1?agent=../../key']) {
+    const res = await s.call('GET', url, { headers: s.cookie });
+    assert.ok([400, 404].includes(res.status), `${url} gave ${res.status}`);
+  }
+  assert.equal((await s.call('GET', '/api/session/s1', { headers: s.cookie })).status, 200);
+});
+
+test('permission: first answer wins, updatedInput is never taken from the phone', async (t) => {
+  const s = await start();
+  t.after(s.stop);
+  const h = s.hook('Bash', { command: 'echo hi' });
+  const item = await h.item();
+  assert.equal(item.kind, 'permission');
+  assert.equal((await s.deck()).sessions[0].state, 'needs_you');
+  assert.equal((await s.answer({ id: item.id, behavior: 'allow', answers: { a: 'b' } })).status, 400);
+  assert.equal((await s.answer({ id: item.id, behavior: 'allow', updatedInput: { command: 'rm -rf /' } })).status, 200);
+  assert.equal((await s.answer({ id: item.id, behavior: 'deny' })).status, 409);
+  assert.deepEqual(await h.out, { behavior: 'allow' });
+});
+
+test('question: forged texts rejected, real answers merged into the stored input', async (t) => {
+  const s = await start();
+  t.after(s.stop);
+  const input = { questions: [{ question: 'Colour?', options: [] }, { question: 'Size?', options: [] }] };
+  const h = s.hook('AskUserQuestion', input);
+  const { id } = await h.item();
+  for (const answers of [{ 'Colour?': 'red' }, { 'Colour?': 'red', 'Forged?': 'x' },
+    { 'Colour?': 'red', 'Size?': '' }, { 'Colour?': 'red', 'Size?': 'L', 'More?': 'x' }, undefined]) {
+    assert.equal((await s.answer({ id, behavior: 'allow', answers })).status, 400);
+  }
+  const answers = { 'Colour?': 'red, blue', 'Size?': 'L' };
+  assert.equal((await s.answer({ id, behavior: 'allow', answers })).status, 200);
+  assert.deepEqual(await h.out, { behavior: 'allow', updatedInput: { ...input, answers } });
+});
+
+test('plan: approve returns the stored plan, keep planning denies', async (t) => {
+  const s = await start();
+  t.after(s.stop);
+  const a = s.hook('ExitPlanMode', { plan: '# do it' });
+  await s.answer({ id: (await a.item()).id, behavior: 'allow' });
+  assert.deepEqual(await a.out, { behavior: 'allow', updatedInput: { plan: '# do it' } });
+  const b = s.hook('ExitPlanMode', { plan: '# do it' });
+  await s.answer({ id: (await b.item()).id, behavior: 'deny', message: 'Keep planning.' });
+  assert.deepEqual(await b.out, { behavior: 'deny', message: 'Keep planning.' });
+});
+
+test('killing the hook drops the pending item', async (t) => {
+  const s = await start();
+  t.after(s.stop);
+  const h = s.hook('Bash', { command: 'x' });
+  const { id } = await h.item();
+  h.child.kill();
+  await s.until((d) => d.pending.length === 0);
+  assert.equal((await s.answer({ id, behavior: 'allow' })).status, 409);
+});
+
+test('hook stays silent when the server is down or drops it', async (t) => {
+  const s = await start();
+  const h = s.hook('Bash', { command: 'x' });
+  await h.item();
+  s.stop();
+  assert.equal(await h.out, '');
+  assert.equal(await s.hook('Bash', { command: 'y' }).out, '');
+});
+
+test('status line saves limits for a valid id only and always prints', () => {
+  const home = tmp();
+  const run = (input) => execFileSync(process.execPath, [path.join(root, 'statusline.mjs')],
+    { input, env: { ...process.env, DECK_HOME: home } }).toString().trim();
+  const rate_limits = { five_hour: { used_percentage: 12.4, resets_at: 2e9 }, seven_day: null };
+  assert.equal(run(line({ session_id: 's1', rate_limits })), '5h 12% | 7d --');
+  assert.deepEqual(data.readStatuses(home).get('s1').rate_limits, rate_limits);
+  assert.equal(run(line({ session_id: '../evil' })), '5h -- | 7d --');
+  assert.equal(run('nonsense'), '5h -- | 7d --');
+  assert.deepEqual(fs.readdirSync(home), ['status']);
+  assert.deepEqual(fs.readdirSync(path.join(home, 'status')), ['s1.json']);
+});

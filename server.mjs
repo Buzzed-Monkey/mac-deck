@@ -1,0 +1,310 @@
+// Claude Deck server. Listens on 127.0.0.1 only; the phone reaches it through `adb reverse`.
+import http from 'node:http';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import * as data from './claude-data.mjs';
+
+export const PORT = Number(process.env.DECK_PORT) || 4747;
+export const HOME = process.env.DECK_HOME || path.join(os.homedir(), '.claude-deck');
+const CLAUDE_DIR = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
+const PUBLIC = fileURLToPath(new URL('./public/', import.meta.url));
+const BODY_MAX = 5 * 1024 * 1024;
+const COOKIE = 'claude_deck';
+
+const STATIC = {
+  '/': ['index.html', 'text/html; charset=utf-8'],
+  '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
+  '/style.css': ['style.css', 'text/css; charset=utf-8'],
+  '/manifest.json': ['manifest.json', 'application/manifest+json'],
+  '/icon.png': ['icon.png', 'image/png'],
+  '/vt323-latin.woff2': ['vt323-latin.woff2', 'font/woff2'],
+  '/vt323-latin-ext.woff2': ['vt323-latin-ext.woff2', 'font/woff2'],
+};
+
+export function loadKey(home) {
+  const file = path.join(home, 'key');
+  fs.mkdirSync(home, { recursive: true, mode: 0o700 });
+  fs.chmodSync(home, 0o700);
+  try {
+    fs.writeFileSync(file, crypto.randomBytes(32).toString('hex'), { flag: 'wx', mode: 0o600 });
+  } catch (e) {
+    if (e.code !== 'EEXIST') throw e;
+  }
+  fs.chmodSync(file, 0o600);
+  const key = fs.readFileSync(file, 'utf8').trim();
+  if (key.length < 32) throw new Error(`${file} is damaged; delete it and restart`);
+  return key;
+}
+
+function sameKey(a, b) {
+  const hash = (s) => crypto.createHash('sha256').update(String(s)).digest();
+  return crypto.timingSafeEqual(hash(a), hash(b));
+}
+
+function cookieKey(req) {
+  for (const part of String(req.headers.cookie || '').split(';')) {
+    const [name, value] = part.trim().split('=');
+    if (name === COOKIE) return value;
+  }
+  return '';
+}
+
+function claudeAgents() {
+  return new Promise((resolve, reject) => {
+    execFile('claude', ['agents', '--json', '--all'], { timeout: 8000, maxBuffer: 16e6 }, (err, out) => {
+      if (err) return reject(err);
+      try { resolve(JSON.parse(out)); } catch (e) { reject(e); }
+    });
+  });
+}
+
+function reply(res, status, body) {
+  res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+  res.end(JSON.stringify(body));
+}
+
+function readBody(req, res) {
+  return new Promise((resolve) => {
+    const chunks = [];
+    let size = 0;
+    req.on('data', (c) => {
+      size += c.length;
+      if (size <= BODY_MAX) return chunks.push(c);
+      reply(res, 413, { error: 'too large' });
+      req.destroy();
+      resolve(null);
+    });
+    req.on('end', () => {
+      if (size > BODY_MAX) return;
+      try {
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        if (body && typeof body === 'object') return resolve(body);
+      } catch { /* answered below */ }
+      reply(res, 400, { error: 'bad JSON' });
+      resolve(null);
+    });
+    req.on('error', () => resolve(null));
+  });
+}
+
+// Turns a phone answer into a hook decision, or null if it does not fit the pending item.
+// updatedInput is always built from the stored input, never from the phone.
+export function buildDecision(item, { behavior, answers, message }) {
+  if (behavior === 'deny') {
+    if (answers !== undefined) return null;
+    const text = typeof message === 'string' && message.trim() ? data.clip(message, 2000) : 'Denied from Claude Deck.';
+    return { behavior: 'deny', message: text };
+  }
+  if (behavior !== 'allow') return null;
+  if (item.kind !== 'question') {
+    if (answers !== undefined) return null;
+    return item.kind === 'plan' ? { behavior: 'allow', updatedInput: item.input } : { behavior: 'allow' };
+  }
+  const questions = item.input && item.input.questions;
+  if (!Array.isArray(questions) || !answers || typeof answers !== 'object') return null;
+  const texts = [...new Set(questions.map((q) => q && q.question))];
+  const fits = texts.length > 0 && Object.keys(answers).length === texts.length && texts.every((t) =>
+    typeof t === 'string' && Object.hasOwn(answers, t) && typeof answers[t] === 'string'
+    && answers[t].trim() !== '' && answers[t].length <= 10000);
+  if (!fits) return null;
+  return {
+    behavior: 'allow',
+    updatedInput: { ...item.input, answers: Object.fromEntries(texts.map((t) => [t, answers[t]])) },
+  };
+}
+
+export function createServer({ home = HOME, claudeDir = CLAUDE_DIR, listAgents = claudeAgents } = {}) {
+  const key = loadKey(home);
+  const pending = new Map();
+  let agentsAt = 0;
+  let agentsNow = Promise.resolve([]);
+
+  function agents() {
+    if (Date.now() - agentsAt > 1500) {
+      agentsAt = Date.now();
+      const last = agentsNow;
+      agentsNow = listAgents().then((list) => (Array.isArray(list) ? list : last), (e) => {
+        console.error('claude agents failed:', e.message);
+        return last;
+      });
+    }
+    return agentsNow;
+  }
+
+  const publicPending = () => [...pending.values()].map(({ res, cwd, ...item }) => item);
+
+  function buildSession(id, agent, items, status, now) {
+    const transcript = data.findTranscript(claudeDir, id);
+    const main = transcript ? data.readTranscript(transcript) : { items: [], times: [] };
+    const subagents = data.readSubagents(transcript, Boolean(agent.pid), now);
+    let times = main.times;
+    for (const sub of subagents) {
+      if (now - sub.mtime < 3600000) times = times.concat(data.readTranscript(sub.file).times);
+    }
+    const state = data.deriveState(agent, items.length > 0);
+    const last = [...main.items].reverse().find((i) => i.who === 'tool' || i.who === 'claude' || i.who === 'error');
+    const cwd = String(agent.cwd || (items[0] && items[0].cwd) || '');
+    const context = status && status.context_window && status.context_window.used_percentage;
+    return {
+      id,
+      name: String(agent.name || path.basename(cwd) || id.slice(0, 8)),
+      cwd,
+      kind: String(agent.kind || 'interactive'),
+      state,
+      waitingFor: agent.waitingFor ? String(agent.waitingFor) : null,
+      doing: items[0] ? data.toolSummary(items[0].tool, items[0].input) : last ? data.clip(last.text.replace(/\s+/g, ' '), 140) : '',
+      contextPct: Number.isFinite(context) ? context : null,
+      subagents: subagents.map(({ file, mtime, ...sub }) => sub),
+      activity: data.activityCounts(times, now),
+      startedAt: agent.startedAt || (items[0] && items[0].createdAt) || null,
+    };
+  }
+
+  async function deck() {
+    const list = await agents();
+    const now = Date.now();
+    const statuses = data.readStatuses(home);
+    const byId = new Map();
+    for (const a of list) {
+      const id = String((a && (a.sessionId || a.id)) || '');
+      if (data.ID_RE.test(id)) byId.set(id, a);
+    }
+    // A prompt can come from a session the list does not show; it still has to be answerable.
+    for (const item of pending.values()) if (!byId.has(item.sessionId)) byId.set(item.sessionId, { pid: true });
+    const sessions = [...byId].map(([id, agent]) =>
+      buildSession(id, agent, [...pending.values()].filter((p) => p.sessionId === id), statuses.get(id), now));
+    return { limits: data.selectLimits([...statuses.values()], now), sessions, pending: publicPending(), now };
+  }
+
+  function feedFor(session, agentId) {
+    const transcript = data.findTranscript(claudeDir, session.id);
+    if (!agentId) return transcript ? data.readTranscript(transcript).items : [];
+    const sub = data.readSubagents(transcript, false, Date.now()).find((s) => s.id === agentId);
+    return sub ? data.readTranscript(sub.file).items : null;
+  }
+
+  async function hook(req, res) {
+    if (!sameKey(req.headers['x-deck-key'] || '', key)) return reply(res, 401, { error: 'bad key' });
+    const body = await readBody(req, res);
+    if (!body) return;
+    const { session_id: sessionId, tool_name: tool, tool_input: input } = body;
+    if (!data.ID_RE.test(String(sessionId)) || typeof tool !== 'string' || !input || typeof input !== 'object') {
+      return reply(res, 400, { error: 'bad hook input' });
+    }
+    if (res.destroyed) return;
+    const id = crypto.randomUUID();
+    const kind = tool === 'AskUserQuestion' ? 'question' : tool === 'ExitPlanMode' ? 'plan' : 'permission';
+    pending.set(id, { id, sessionId, kind, tool, input, createdAt: Date.now(), cwd: String(body.cwd || ''), res });
+    // Claude kills the hook when the Mac dialog is answered first; the closed socket is our signal.
+    res.on('close', () => pending.delete(id));
+  }
+
+  async function answer(req, res) {
+    const origin = `http://localhost:${server.address().port}`;
+    if (req.headers.origin !== origin) return reply(res, 403, { error: 'bad origin' });
+    if (!String(req.headers['content-type']).startsWith('application/json')) return reply(res, 415, { error: 'JSON only' });
+    const body = await readBody(req, res);
+    if (!body) return;
+    const item = pending.get(String(body.id));
+    if (!item) return reply(res, 409, { error: 'already answered' });
+    const decision = buildDecision(item, body);
+    if (!decision) return reply(res, 400, { error: 'answer does not match the question' });
+    pending.delete(item.id);
+    reply(item.res, 200, { hookSpecificOutput: { hookEventName: 'PermissionRequest', decision } });
+    reply(res, 200, { ok: true });
+  }
+
+  async function route(req, res) {
+    const port = server.address().port;
+    if (req.headers.host !== `localhost:${port}` && req.headers.host !== `127.0.0.1:${port}`) {
+      return reply(res, 403, { error: 'bad host' });
+    }
+    const url = new URL(req.url, `http://localhost:${port}`);
+    const p = url.pathname;
+    if (req.method === 'POST' && p === '/hook') return hook(req, res);
+    if (req.method === 'GET' && p === '/pair') {
+      if (!sameKey(url.searchParams.get('k') || '', key)) return reply(res, 401, { error: 'bad key' });
+      res.writeHead(302, {
+        'set-cookie': `${COOKIE}=${key}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict`,
+        location: '/',
+        'cache-control': 'no-store',
+      });
+      return res.end();
+    }
+    if (req.method === 'GET' && Object.hasOwn(STATIC, p)) {
+      const [file, type] = STATIC[p];
+      res.writeHead(200, {
+        'content-type': type,
+        'cache-control': 'no-cache',
+        'content-security-policy': "default-src 'self'; frame-ancestors 'none'",
+      });
+      return res.end(fs.readFileSync(path.join(PUBLIC, file)));
+    }
+    if (!p.startsWith('/api/')) return reply(res, 404, { error: 'not found' });
+    if (!sameKey(cookieKey(req), key)) return reply(res, 401, { error: 'not paired' });
+    if (req.method === 'POST' && p === '/api/answer') return answer(req, res);
+    if (req.method === 'GET' && p === '/api/deck') return reply(res, 200, await deck());
+    const m = req.method === 'GET' && /^\/api\/session\/([A-Za-z0-9_-]{1,80})$/.exec(p);
+    if (m) {
+      const agentId = url.searchParams.get('agent');
+      if (agentId !== null && !data.ID_RE.test(agentId)) return reply(res, 400, { error: 'bad agent id' });
+      const session = (await deck()).sessions.find((s) => s.id === m[1]);
+      const feed = session && feedFor(session, agentId);
+      if (!feed) return reply(res, 404, { error: 'no such session' });
+      return reply(res, 200, { session, feed });
+    }
+    return reply(res, 404, { error: 'not found' });
+  }
+
+  const server = http.createServer((req, res) => {
+    route(req, res).catch((e) => {
+      console.error(e);
+      if (!res.headersSent) reply(res, 500, { error: 'server error' });
+    });
+  });
+  return server;
+}
+
+export function usbSerial(devicesOutput) {
+  for (const line of String(devicesOutput).split('\n').slice(1)) {
+    const [serial, state] = line.trim().split(/\s+/);
+    // Network and emulator entries are not USB.
+    if (state === 'device' && !/:|_tcp|^emulator-/.test(serial)) return serial;
+  }
+  return null;
+}
+
+export function adb(args) {
+  return new Promise((resolve, reject) => {
+    execFile('adb', args, { timeout: 8000 }, (err, out) => (err ? reject(err) : resolve(out)));
+  });
+}
+
+// Keeps the phone's localhost:PORT pointing at this server.
+export function linkPhone(port, run = adb) {
+  let failed = '';
+  const tick = async () => {
+    try {
+      const serial = usbSerial(await run(['devices']));
+      if (serial) await run(['-s', serial, 'reverse', `tcp:${port}`, `tcp:${port}`]);
+      failed = '';
+    } catch (e) {
+      if (e.message !== failed) console.error('phone link:', e.message);
+      failed = e.message;
+    }
+    setTimeout(tick, 10000);
+  };
+  tick();
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const server = createServer();
+  server.listen(PORT, '127.0.0.1', () => {
+    console.log(`Claude Deck on http://localhost:${PORT}`);
+    if (!process.env.DECK_NO_ADB) linkPhone(PORT);
+  });
+}

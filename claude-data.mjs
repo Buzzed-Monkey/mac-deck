@@ -1,0 +1,195 @@
+// Parsers for Claude Code's on-disk data: pure functions plus thin file reads.
+// The transcript format is undocumented, so everything unknown is skipped.
+import fs from 'node:fs';
+import path from 'node:path';
+
+export const ID_RE = /^[A-Za-z0-9_-]{1,80}$/;
+const TAIL_BYTES = 1024 * 1024;
+const FEED_MAX = 150;
+const RUNNING_MS = 10 * 60 * 1000;
+const SKIP_USER = /^\s*<(command-|local-command|task-notification)/;
+
+export function clip(text, max) {
+  const s = String(text);
+  return s.length > max ? s.slice(0, max - 1) + '…' : s;
+}
+
+const oneLine = (s) => clip(String(s).replace(/\s+/g, ' ').trim(), 140);
+
+export function toolSummary(name, input) {
+  const i = input && typeof input === 'object' ? input : {};
+  const file = i.file_path || i.notebook_path;
+  const detail = (file && path.basename(String(file)))
+    || i.description || i.command || i.pattern || i.url || i.query
+    || (Array.isArray(i.questions) && i.questions[0] && i.questions[0].question)
+    || Object.values(i).find((v) => typeof v === 'string') || '';
+  return oneLine(detail ? `${name}: ${detail}` : name);
+}
+
+function blockText(content) {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content.map((b) => (b && typeof b.text === 'string' ? b.text : '')).join('\n');
+}
+
+export function parseTranscript(text) {
+  const items = [];
+  const times = [];
+  for (const line of text.split('\n')) {
+    let o;
+    try { o = JSON.parse(line); } catch { continue; }
+    if (!o || (o.type !== 'user' && o.type !== 'assistant') || !o.message) continue;
+    const t = Date.parse(o.timestamp) || 0;
+    if (t) times.push(t);
+    if (o.isMeta || o.isCompactSummary) continue;
+    const content = o.message.content;
+    const blocks = typeof content === 'string' ? [{ type: 'text', text: content }] : content;
+    if (!Array.isArray(blocks)) continue;
+    blocks.forEach((b, n) => {
+      if (!b) return;
+      let who;
+      let body;
+      if (b.type === 'text' && typeof b.text === 'string') {
+        if (o.type === 'user' && SKIP_USER.test(b.text)) return;
+        who = o.type === 'user' ? 'you' : 'claude';
+        body = b.text.trim();
+      } else if (b.type === 'tool_use') {
+        who = 'tool';
+        body = toolSummary(String(b.name), b.input);
+      } else if (b.type === 'tool_result' && b.is_error) {
+        who = 'error';
+        body = blockText(b.content).trim();
+      }
+      if (body) items.push({ key: `${o.uuid || t}:${n}`, t, who, text: clip(body, 4000) });
+    });
+  }
+  return { items: items.slice(-FEED_MAX), times };
+}
+
+const cache = new Map();
+
+export function readTranscript(file) {
+  let fd;
+  try {
+    const st = fs.statSync(file);
+    const hit = cache.get(file);
+    if (hit && hit.size === st.size && hit.mtime === st.mtimeMs) return hit.data;
+    // shortcut: only the last 1 MB is read, so feed and activity of a very busy hour can be partial.
+    const start = Math.max(0, st.size - TAIL_BYTES);
+    const buf = Buffer.alloc(st.size - start);
+    fd = fs.openSync(file, 'r');
+    const read = fs.readSync(fd, buf, 0, buf.length, start);
+    let text = buf.toString('utf8', 0, read);
+    if (start > 0) text = text.slice(text.indexOf('\n') + 1);
+    const data = parseTranscript(text);
+    cache.set(file, { size: st.size, mtime: st.mtimeMs, data });
+    return data;
+  } catch {
+    return { items: [], times: [] };
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
+const found = new Map();
+
+export function findTranscript(claudeDir, sessionId) {
+  if (!ID_RE.test(sessionId)) return null;
+  const root = path.join(claudeDir, 'projects');
+  const key = `${root}/${sessionId}`;
+  const known = found.get(key);
+  if (known && fs.existsSync(known)) return known;
+  let dirs;
+  try { dirs = fs.readdirSync(root); } catch { return null; }
+  for (const dir of dirs) {
+    const file = path.join(root, dir, `${sessionId}.jsonl`);
+    if (fs.existsSync(file)) {
+      found.set(key, file);
+      return file;
+    }
+  }
+  return null;
+}
+
+export function readSubagents(transcript, parentAlive, now) {
+  if (!transcript) return [];
+  const dir = path.join(transcript.replace(/\.jsonl$/, ''), 'subagents');
+  let names;
+  try { names = fs.readdirSync(dir); } catch { return []; }
+  const out = [];
+  for (const name of names) {
+    const m = /^agent-([A-Za-z0-9_-]{1,80})\.meta\.json$/.exec(name);
+    if (!m) continue;
+    let meta;
+    try { meta = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8')); } catch { continue; }
+    const file = path.join(dir, `agent-${m[1]}.jsonl`);
+    let mtime = 0;
+    try { mtime = fs.statSync(file).mtimeMs; } catch { /* not written yet */ }
+    out.push({
+      id: m[1],
+      type: String((meta && meta.agentType) || 'agent'),
+      description: String((meta && meta.description) || ''),
+      running: Boolean(parentAlive && meta && !meta.finished && now - mtime < RUNNING_MS),
+      mtime,
+      file,
+    });
+  }
+  return out.sort((a, b) => b.running - a.running || b.mtime - a.mtime);
+}
+
+// Counts per minute for the last hour, oldest first.
+export function activityCounts(times, now) {
+  const counts = new Array(60).fill(0);
+  for (const t of times) {
+    const ago = Math.floor((now - t) / 60000);
+    if (ago >= 0 && ago < 60) counts[59 - ago] += 1;
+  }
+  return counts;
+}
+
+export function deriveState(agent, hasPending) {
+  const a = agent || {};
+  if (hasPending || a.status === 'waiting' || a.state === 'blocked') return 'needs_you';
+  if (a.status === 'busy') return 'working';
+  if (a.state === 'failed' || a.state === 'stopped' || a.state === 'done') return a.state;
+  if (a.state === 'working') return 'working';
+  return a.pid ? 'idle' : 'done';
+}
+
+// Usage only rises inside a window, so: latest reset time first, then the highest percentage in it.
+// Idle sessions keep re-saving old values; this ignores them.
+export function selectLimits(statuses, now) {
+  let asOf = null;
+  const pick = (name) => {
+    let best = null;
+    let seen = null;
+    for (const s of statuses) {
+      const w = s && s.rate_limits && s.rate_limits[name];
+      if (!w || !Number.isFinite(w.used_percentage) || !Number.isFinite(w.resets_at)) continue;
+      if (w.resets_at * 1000 <= now) continue;
+      if (!best || w.resets_at > best.resetsAt || (w.resets_at === best.resetsAt && w.used_percentage > best.pct)) {
+        best = { pct: w.used_percentage, resetsAt: w.resets_at };
+        seen = s.savedAt;
+      } else if (w.resets_at === best.resetsAt && w.used_percentage === best.pct) {
+        seen = Math.max(seen, s.savedAt);
+      }
+    }
+    if (seen && (!asOf || seen > asOf)) asOf = seen;
+    return best;
+  };
+  return { fiveHour: pick('five_hour'), sevenDay: pick('seven_day'), asOf };
+}
+
+export function readStatuses(home) {
+  const dir = path.join(home, 'status');
+  const out = new Map();
+  let names;
+  try { names = fs.readdirSync(dir); } catch { return out; }
+  for (const name of names) {
+    if (!name.endsWith('.json')) continue;
+    try {
+      out.set(name.slice(0, -5), JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8')));
+    } catch { /* half-written or foreign file */ }
+  }
+  return out;
+}
