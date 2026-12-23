@@ -9,6 +9,9 @@ Needs Node 22+, `adb`, and a phone with USB debugging on. No dependencies, no bu
     node deck.mjs open        # pair and open the page in Chrome on the phone
     node deck.mjs uninstall   # undo all of the above
 
+To start in full screen, choose Add to Home screen in Chrome's menu once, then open the Deck icon.
+`deck.mjs open` is for pairing; it opens a normal tab.
+
 `node --test` runs the checks.
 
 **Anyone holding the unlocked phone can approve commands on this Mac.** The server listens on
