@@ -1,9 +1,6 @@
 /* Chrome 56: flexbox only, as in ../style.css. */
 :root {
-  --bg: #f2f2f7; --card: #fff; --text: #000; --dim: #6c6c70; --fill: #e5e5ea; --line: #d8d8dc; --blue: #007aff; --on: #fff;
-}
-@media (prefers-color-scheme: dark) {
-  :root { --bg: #000; --card: #1c1c1e; --text: #fff; --dim: #a1a1a8; --fill: #39393d; --line: #38383a; --blue: #0a84ff; }
+  --bg: #000; --card: #1c1c1e; --text: #fff; --dim: #a1a1a8; --fill: #39393d; --line: #38383a; --blue: #0a84ff;
 }
 * { box-sizing: border-box; margin: 0; padding: 0; }
 [hidden] { display: none !important; }
