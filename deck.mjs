@@ -1,4 +1,4 @@
-// node deck.mjs install | uninstall | open
+// node deck.mjs install | uninstall | open | wifi '<public key>' | wifi off
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -7,9 +7,11 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { HOME, PORT, loadKey, usbSerial } from './server.mjs';
 import { micApp } from './mic.mjs';
+import { SSH_PORT, sshDir, writeWifi } from './wifi.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const LABEL = 'com.claude-deck';
+const SSH_LABEL = 'com.claude-deck.ssh';
 const HOOK_SCRIPT = path.join(ROOT, 'hook.mjs');
 const STATUS_SCRIPT = path.join(ROOT, 'statusline.mjs');
 const PHONE_SETTING = 'stay_on_while_plugged_in';
@@ -89,21 +91,20 @@ export function uninstallSettings(file, home) {
 }
 
 const settingsFile = () => path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'settings.json');
-const plistFile = () => path.join(os.homedir(), 'Library', 'LaunchAgents', `${LABEL}.plist`);
+const plistFile = (label = LABEL) => path.join(os.homedir(), 'Library', 'LaunchAgents', `${label}.plist`);
 
-function plist() {
+function plist(label, args, logName) {
   const xml = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  const log = path.join(HOME, 'server.log');
+  const log = path.join(HOME, logName);
   const PATH = ['/opt/homebrew/bin', path.join(os.homedir(), '.local', 'bin'), '/usr/local/bin', '/usr/bin', '/bin'].join(':');
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>Label</key><string>${LABEL}</string>
+  <key>Label</key><string>${label}</string>
   <key>ProgramArguments</key>
   <array>
-    <string>${xml(process.execPath)}</string>
-    <string>${xml(path.join(ROOT, 'server.mjs'))}</string>
+${args.map((a) => `    <string>${xml(a)}</string>`).join('\n')}
   </array>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
@@ -124,8 +125,61 @@ function phone() {
   return (...args) => run('adb', ['-s', serial, 'shell', ...args]).trim();
 }
 
-function bootout() {
-  try { run('launchctl', ['bootout', `gui/${process.getuid()}/${LABEL}`]); } catch { /* not loaded */ }
+function bootout(label = LABEL) {
+  try { run('launchctl', ['bootout', `gui/${process.getuid()}/${label}`]); } catch { /* not loaded */ }
+}
+
+function startAgent(label, args, logName) {
+  writeText(plistFile(label), plist(label, args, logName));
+  bootout(label);
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      run('launchctl', ['bootstrap', `gui/${process.getuid()}`, plistFile(label)]);
+      return;
+    } catch (e) {
+      // bootout finishes in the background, so an immediate bootstrap can fail.
+      if (attempt === 5) throw e;
+      execFileSync('sleep', ['1']);
+    }
+  }
+}
+
+// sshd's open connections outlive the listener, so a removed key would keep its access.
+function stopSsh() {
+  bootout(SSH_LABEL);
+  let pids = '';
+  try { pids = run('lsof', ['-nP', '-t', '-a', '-c', 'sshd', `-iTCP:${SSH_PORT}`]); } catch { /* none open */ }
+  for (const pid of pids.split('\n').filter(Boolean)) {
+    try { process.kill(Number(pid)); } catch { /* already gone */ }
+  }
+}
+
+function wifiOff() {
+  stopSsh();
+  fs.rmSync(plistFile(SSH_LABEL), { force: true });
+  fs.rmSync(sshDir(HOME), { recursive: true, force: true });
+}
+
+function wifi() {
+  const publicKey = process.argv[3];
+  if (publicKey === 'off') {
+    wifiOff();
+    console.log('Wi-Fi access removed; the phone works over USB again');
+    return;
+  }
+  const home = (os.networkInterfaces().en0 || []).find((a) => a.family === 'IPv4');
+  if (!home) throw new Error('this Mac is not on Wi-Fi (en0 has no address)');
+  const network = `${home.address.replace(/\.\d+$/, '')}.0/24`;
+  const config = writeWifi({
+    home: HOME, address: home.address, cidr: network, user: os.userInfo().username, port: PORT, publicKey,
+  });
+  const hostKey = path.join(sshDir(HOME), 'host_key');
+  if (!fs.existsSync(hostKey)) run('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-C', 'claude-deck', '-f', hostKey]);
+  run('/usr/sbin/sshd', ['-t', '-f', config]);
+  stopSsh();
+  startAgent(SSH_LABEL, ['/usr/sbin/sshd', '-D', '-e', '-f', config], 'ssh.log');
+  console.log(`Accepting the phone's key on ${home.address}:${SSH_PORT}, from ${network} only`);
+  console.log(run('ssh-keygen', ['-l', '-f', `${hostKey}.pub`]).trim());
 }
 
 const MIC_ID = 'com.claude-deck.mic';
@@ -156,18 +210,7 @@ function install() {
   buildMicApp();
   installSettings(settingsFile(), HOME);
   console.log(`Added the status line and permission hook to ${settingsFile()}`);
-  writeText(plistFile(), plist());
-  bootout();
-  for (let attempt = 1; ; attempt += 1) {
-    try {
-      run('launchctl', ['bootstrap', `gui/${process.getuid()}`, plistFile()]);
-      break;
-    } catch (e) {
-      // bootout finishes in the background, so an immediate bootstrap can fail.
-      if (attempt === 5) throw e;
-      execFileSync('sleep', ['1']);
-    }
-  }
+  startAgent(LABEL, [process.execPath, path.join(ROOT, 'server.mjs')], 'server.log');
   console.log(`Server started (${LABEL}), log in ${path.join(HOME, 'server.log')}`);
   try {
     const shell = phone();
@@ -187,6 +230,7 @@ function uninstall() {
   console.log(`Removed our entries from ${settingsFile()}`);
   bootout();
   fs.rmSync(plistFile(), { force: true });
+  wifiOff();
   removeMicApp();
   console.log('Server stopped');
   const saved = path.join(HOME, 'phone.json');
@@ -206,7 +250,10 @@ function uninstall() {
 function open() {
   const url = `http://localhost:${PORT}/pair?k=${loadKey(HOME)}`;
   const serial = usbSerial(run('adb', ['devices']));
-  if (serial) run('adb', ['-s', serial, 'reverse', `tcp:${PORT}`, `tcp:${PORT}`]);
+  // Already open on the phone means its Wi-Fi tunnel is up.
+  const hex = PORT.toString(16).toUpperCase().padStart(4, '0');
+  const taken = serial && new RegExp(`:${hex} \\S+ 0A `).test(phone()('cat', '/proc/net/tcp', '/proc/net/tcp6'));
+  if (serial && !taken) run('adb', ['-s', serial, 'reverse', `tcp:${PORT}`, `tcp:${PORT}`]);
   phone()('am', 'start', '-a', 'android.intent.action.VIEW', '-d', `'${url}'`,
     '--es', 'com.android.browser.application_id', 'com.claude-deck', // reuse our tab instead of adding one
     'com.android.chrome');
@@ -214,9 +261,9 @@ function open() {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const action = { install, uninstall, open }[process.argv[2]];
+  const action = { install, uninstall, open, wifi }[process.argv[2]];
   if (!action) {
-    console.log('usage: node deck.mjs install | uninstall | open');
+    console.log('usage: node deck.mjs install | uninstall | open | wifi "<public key>" | wifi off');
     process.exitCode = 1;
   } else {
     action();

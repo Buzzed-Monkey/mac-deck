@@ -8,6 +8,7 @@ import { execFile } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as data from './claude-data.mjs';
 import { createMic } from './mic.mjs';
+import { wifiOn } from './wifi.mjs';
 
 export const PORT = Number(process.env.DECK_PORT) || 4747;
 export const HOME = process.env.DECK_HOME || path.join(os.homedir(), '.claude-deck');
@@ -350,11 +351,12 @@ export function adb(args) {
 }
 
 // Keeps the phone's localhost:PORT pointing at this server.
-export function linkPhone(port, run = adb) {
+// With Wi-Fi set up, the phone's SSH app holds that port instead, and two owners would clash.
+export function linkPhone(port, run = adb, wifi = () => wifiOn(HOME)) {
   let failed = '';
   const tick = async () => {
     try {
-      const serial = usbSerial(await run(['devices']));
+      const serial = wifi() ? null : usbSerial(await run(['devices']));
       if (serial) await run(['-s', serial, 'reverse', `tcp:${port}`, `tcp:${port}`]);
       failed = '';
     } catch (e) {

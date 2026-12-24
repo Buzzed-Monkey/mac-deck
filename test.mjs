@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import * as data from './claude-data.mjs';
 import { createServer, usbSerial } from './server.mjs';
 import { createMic } from './mic.mjs';
+import { authorizedKey, writeWifi, wifiOn } from './wifi.mjs';
 import { installSettings, uninstallSettings } from './deck.mjs';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
@@ -357,4 +358,16 @@ test('page files avoid what Chrome 56 lacks', () => {
   assert.doesNotMatch(js, /\?\.|\?\?|\.\.\.[\w[{]|catch *\{|padStart|replaceChildren|fromEntries|\.flat\(|AbortController|^(import|export) |\.finally\(|innerHTML|,\s*\)/m);
   assert.match(js, /credentials: 'same-origin'/); // Chrome 56 fetch sends no cookie by default
   assert.doesNotMatch(read('style.css'), /grid|[^a-z-]gap:|\binset *:|[( :](min|max|clamp)\(|aspect-ratio|focus-visible/);
+});
+
+test('wifi key: only a bare public key is accepted, and it is locked to the dashboard', () => {
+  const body = Buffer.concat([Buffer.from([0, 0, 0, 11]), Buffer.from('ssh-ed25519'), Buffer.from([0, 0, 0, 32]), Buffer.alloc(32, 7)]).toString('base64');
+  const good = `ssh-ed25519 ${body}`;
+  assert.equal(authorizedKey(`${good} me@phone\n`, '192.0.2.0/24', 4747),
+    `from="192.0.2.0/24",restrict,port-forwarding,permitopen="localhost:4747",permitopen="127.0.0.1:4747" ${good} claude-deck-phone\n`);
+  const home = tmp();
+  for (const bad of ['', 'off', `command="x" ${good}`, `${good}\n${good}`, 'ssh-ed25519 AAAA', '-----BEGIN PRIVATE KEY-----', undefined]) {
+    assert.throws(() => writeWifi({ home, address: '1.2.3.4', cidr: '1.2.3.0/24', user: 'u', port: 1, publicKey: bad }), /public key/);
+  }
+  assert.equal(wifiOn(home), false);
 });

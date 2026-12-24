@@ -15,8 +15,25 @@ To start in full screen, choose Add to Home screen in Chrome's menu once, then o
 `node --test` runs the checks.
 
 **Anyone holding the unlocked phone can approve commands on this Mac.** The server listens on
-127.0.0.1 only; the phone reaches it through `adb reverse`. The key lives in `~/.claude-deck/key`.
+127.0.0.1 only; the phone reaches it through `adb reverse`, or over home Wi-Fi as below. The key lives in `~/.claude-deck/key`.
 Delete that file and restart the server to revoke a paired browser.
+
+## Home Wi-Fi
+
+    node deck.mjs wifi '<public key>'   # let one phone in over this Wi-Fi network
+    node deck.mjs wifi off              # close it again and go back to USB
+
+This runs a second `sshd`, separate from macOS Remote Login, on this Mac's Wi-Fi address and port 4748.
+It accepts only that key, only from the same /24 network, and only to reach the dashboard: no password,
+no terminal, no other port. It does not listen on any other network, VPNs included. Never forward port 4748 on the router.
+
+On the phone, in ConnectBot (F-Droid): create an Ed25519 key that loads at startup, and copy its public
+half. Add the host `<user>@<Mac address>:4748` with Stay connected on and Start shell session off, then
+the local port forward `4747` to `localhost:4747`. Check the fingerprint the command prints before accepting.
+
+Reserve the Mac's address in the router. If it changes, run the command again and edit the host.
+While this is on, the server leaves the USB link alone, because both would claim the phone's port 4747.
+With ConnectBot closed and the cable in, `deck.mjs open` sets up USB by hand.
 
 ## Dictation
 
@@ -31,7 +48,7 @@ grant the permission again. Sessions outside the Terminal app are not supported.
 - Usage limits update only when an interactive Claude Code session replies.
 - A question typed as plain text, or any prompt without a hook, is answered on the Mac.
 - The first read of a transcript covers its last 32 MB, and the feed shows the last 150 items.
-- USB only: Android 7.1 refuses `adb reverse` over Wi-Fi.
+- Wi-Fi needs the SSH app: Android 7.1 refuses `adb reverse` over Wi-Fi.
 - Reduced-motion settings are honoured from Chrome 74; older phones always animate.
 
 Settings: `DECK_PORT` (4747), `DECK_HOME` (~/.claude-deck), `CLAUDE_CONFIG_DIR` (~/.claude),
