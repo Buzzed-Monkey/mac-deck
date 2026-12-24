@@ -82,8 +82,12 @@ export function parseTranscript(text, known = new Map(), lastModel = '') {
         const marked = o.type === 'user' && SKIP_USER.test(b.text);
         const command = marked && typedCommand(b.text);
         if (marked && !command) return;
-        who = o.type === 'user' ? 'you' : 'claude';
+        // What Claude writes before using a tool is a note on the way, not its answer.
+        who = o.type === 'user' ? 'you' : o.message.stop_reason === 'tool_use' ? 'thinking' : 'claude';
         body = command || b.text.trim();
+      } else if (b.type === 'thinking' && typeof b.thinking === 'string') {
+        who = 'thinking'; // often saved empty
+        body = b.thinking.trim();
       } else if (b.type === 'tool_use') {
         who = 'tool';
         body = toolSummary(String(b.name), b.input);

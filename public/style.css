@@ -121,8 +121,16 @@ main.lost { opacity: .45; }
 .feed { flex: 1 1 0; min-height: 0; overflow-y: auto; overflow-anchor: none; -webkit-overflow-scrolling: touch; padding: 6px 12px; }
 .item { padding: 4px 0; }
 .item .who { display: block; font-size: 17px; }
-.item.claude .who { color: var(--dim); }
-.item.you pre { border-left: 3px solid var(--ph); padding-left: 8px; }
+.item.you { margin: 16px 0 10px; padding: 0; border: 2px solid var(--ph); }
+.item.you .who { padding: 1px 8px 2px; background: var(--ph); color: var(--bg); }
+.item.you pre { padding: 6px 8px; }
+.item.claude { margin: 10px 0; padding: 2px 0 4px 10px; border-left: 4px solid #f1f7f4; }
+.item.claude .who, .item.claude pre { color: #f1f7f4; }
+/* thinking and tool calls share one dashed rail, named once */
+.item.thinking, .item.tool, .item.error { margin-left: 12px; padding-left: 10px; border-left: 1px dashed var(--dim); }
+.item.thinking .who { color: var(--dim); }
+.item.thinking + .item.thinking .who, .item.tool + .item.thinking .who, .item.error + .item.thinking .who { display: none; }
+.item.thinking pre { color: var(--dim); font-style: italic; }
 .item.tool pre { color: var(--dim); font-size: 12px; padding-left: 14px; text-indent: -14px; }
 .item.tool pre::before { content: "> "; }
 .item.error { color: var(--red); }

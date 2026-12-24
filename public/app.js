@@ -5,6 +5,7 @@
 const view = document.getElementById('view');
 const POLL_MS = 2000;
 const GUARD_MS = 600;
+const WHO = { you: 'your prompt', claude: 'answer', thinking: 'thinking' };
 const STATE_WORD = { needs_you: 'needs you', working: 'working', finished: 'finished', idle: 'idle', done: 'done', failed: 'failed', stopped: 'stopped' };
 const STATE_ORDER = ['needs_you', 'finished', 'working', 'idle', 'failed', 'done', 'stopped'];
 // Characters that are invisible or reorder text would let a command read differently from what runs.
@@ -383,7 +384,7 @@ function sessionScreen(route) {
     list.forEach((i) => {
       if (items.has(i.key)) return;
       const node = el('div', 'item ' + i.who);
-      if (i.who === 'you' || i.who === 'claude') add(node, el('span', 'who', i.who === 'you' && route.agent ? 'task' : i.who));
+      if (WHO[i.who]) add(node, el('span', 'who', i.who === 'you' && route.agent ? 'task' : WHO[i.who]));
       add(node, el('pre', '', visibleText(i.text)));
       items.set(i.key, node);
       add(feed, node);

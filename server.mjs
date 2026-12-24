@@ -209,7 +209,7 @@ export function createServer({ home = HOME, claudeDir = CLAUDE_DIR, listAgents =
     const main = transcript ? data.readTranscript(transcript) : { items: [], times: [] };
     const subagents = data.readSubagents(transcript, Boolean(agent.pid), now);
     let times = main.times;
-    const lastDone = (list) => [...list].reverse().find((i) => i.who === 'tool' || i.who === 'claude' || i.who === 'error');
+    const lastDone = (list) => [...list].reverse().find((i) => i.who !== 'you');
     for (const sub of subagents) {
       if (now - sub.mtime >= 3600000) continue;
       const own = data.readTranscript(sub.file);

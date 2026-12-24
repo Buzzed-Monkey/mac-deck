@@ -28,8 +28,9 @@ test('transcript parser skips unknown, meta, command and cut lines', () => {
     line({ type: 'user', timestamp: at, message: { content: '<command-name>/x</command-name>' } }),
     line({ type: 'user', timestamp: at, message: { content: '<local-command-stdout>y' } }),
     line({ type: 'user', uuid: 'u1', timestamp: at, message: { content: 'hello' } }),
-    line({ type: 'assistant', uuid: 'a1', timestamp: at, message: { content: [
+    line({ type: 'assistant', uuid: 'a1', timestamp: at, message: { stop_reason: 'tool_use', content: [
       { type: 'thinking', thinking: 'hm' },
+      { type: 'thinking', thinking: '' },
       { type: 'text', text: 'hi' },
       { type: 'tool_use', name: 'Bash', input: { command: 'ls -l' } },
     ] } }),
@@ -37,10 +38,11 @@ test('transcript parser skips unknown, meta, command and cut lines', () => {
       { type: 'tool_result', is_error: true, content: [{ type: 'text', text: 'boom' }] },
       { type: 'tool_result', content: 'fine' },
     ] } }),
+    line({ type: 'assistant', uuid: 'a2', timestamp: at, message: { stop_reason: 'end_turn', content: [{ type: 'text', text: 'all done' }] } }),
     '{"type":"assistant","message":{"content":"cu',
   ].join('\n');
   assert.deepEqual(data.parseTranscript(text).items.map((i) => [i.who, i.text]),
-    [['you', '/x'], ['you', 'hello'], ['claude', 'hi'], ['tool', 'Bash: ls -l'], ['error', 'boom']]);
+    [['you', '/x'], ['you', 'hello'], ['thinking', 'hm'], ['thinking', 'hi'], ['tool', 'Bash: ls -l'], ['error', 'boom'], ['claude', 'all done']]);
 });
 
 test('transcript is followed as it grows, across huge and half-written lines', () => {

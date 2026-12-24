@@ -48,6 +48,9 @@ which can stay in the background, and needs permission to control Terminal. To c
 are not supported. One recording lasts two minutes at most. Claude sees messages over about 800
 characters as pasted text.
 
+In a session, a filled label and a box mark **your prompt**, white text marks the **answer**, and dim text on a
+dashed line is Claude's **thinking**: notes and tool calls on the way. Claude does not save all of its thinking.
+
 ## Sessions, skills and the agent graph
 
 - **New session** lists the folders you already trust in Claude. Picking one opens a Terminal window on the
