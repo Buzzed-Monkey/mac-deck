@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as data from './claude-data.mjs';
 import { LOCALES, cleanText, createVoice } from './voice.mjs';
@@ -382,5 +382,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   server.listen(PORT, '127.0.0.1', () => {
     console.log(`Claude Deck on http://localhost:${PORT}`);
     if (!process.env.DECK_NO_ADB) linkPhone(PORT);
+    // A sleeping Mac drops the phone, and ConnectBot does not retry. -s applies on mains power only; -w ends with this server.
+    spawn('caffeinate', ['-s', '-w', String(process.pid)], { stdio: 'ignore' }).on('error', (e) => console.error('caffeinate:', e.message));
   });
 }
