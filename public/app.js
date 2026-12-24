@@ -427,7 +427,8 @@ function wavFile(chunks, rate) {
 
 // Resolves to a function that stops the phone's mic and returns the recording.
 async function record() {
-  const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 } });
+  // This phone's own sound processing garbles speech so much that the words come out wrong.
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
   const ctx = new AudioContext({ sampleRate: 16000 });
   const chunks = [];
   const tap = ctx.createScriptProcessor(4096, 1, 1);
