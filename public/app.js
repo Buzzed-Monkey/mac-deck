@@ -170,6 +170,7 @@ function render() {
     document.body.classList.remove('asking');
     if (screen && screen.leave) screen.leave();
     clear(view);
+    view.classList.remove('typing');
     screen = route.id ? sessionScreen(route) : deckScreen();
     screen.key = route.key;
   }
@@ -329,6 +330,8 @@ function sessionScreen(route) {
   add(view, head, body, mic && mic.node);
   const items = new Map();
   let showEnded = false;
+  let atEnd = true;
+  feed.onscroll = () => { atEnd = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 24; };
 
   function drawSubs(session) {
     if (!changed(subs, [session.subagents, showEnded])) return;
@@ -373,6 +376,8 @@ function sessionScreen(route) {
 
   return {
     leave() { if (mic) mic.release(); },
+    // The keyboard opened or closed: keep the newest message in sight.
+    redraw() { if (atEnd) feed.scrollTop = feed.scrollHeight; },
     update() {
       if (!detail || detail.key !== route.key) return;
       if (detail.missing) {
@@ -390,7 +395,7 @@ function sessionScreen(route) {
       setText(title, agent ? agent.description || agent.type : s.name);
       setText(sub, agent ? 'agent of ' + s.name : folder(s.cwd) + (s.contextPct === null ? '' : ', context ' + Math.round(s.contextPct) + '%'));
       setText(state, agent ? (agent.running ? 'running' : 'ended') : STATE_WORD[s.state]);
-      const stick = !items.size || feed.scrollHeight - feed.scrollTop - feed.clientHeight < 24;
+      const stick = !items.size || atEnd;
       drawPin(pin, s);
       if (mic) {
         mic.node.hidden = s.kind !== 'interactive' || s.state === 'needs_you';
@@ -438,7 +443,7 @@ async function record() {
   };
 }
 
-// Hold to talk into this phone, release to get the text, fix it if needed, then send with a second button.
+// Type a reply, or hold to talk and release to get the text. A separate button sends it.
 function micBar(sessionId) {
   const node = el('div', 'mic');
   const text = el('textarea');
@@ -446,14 +451,14 @@ function micBar(sessionId) {
   const talk = el('button', 'talk', 'Hold to talk');
   const send = el('button', 'send', 'Send');
   add(node, text, lang, talk, send);
-  text.rows = 3;
-  text.setAttribute('aria-label', 'Message to send');
+  text.placeholder = 'Type a reply';
+  text.setAttribute('aria-label', 'Reply to this session');
   let press = null; // the hold in progress
   let busy = false; // turning speech into text, or sending
 
   function draw() {
     drafts.set(sessionId, text.value);
-    text.hidden = !text.value;
+    text.rows = text.value ? 3 : 1;
     send.disabled = busy || Boolean(press) || !text.value.trim();
     talk.disabled = busy;
   }
@@ -503,7 +508,8 @@ function micBar(sessionId) {
     draw();
     try {
       await new Promise((r) => setTimeout(r, 300)); // the last word is still on its way from the mic
-      const res = await api('/api/voice?lang=' + (localStorage.lang || 'en'), { method: 'POST', headers: { 'content-type': 'audio/wav' }, body: stop() });
+      const wav = stop();
+      const res = await api('/api/voice?lang=' + (localStorage.lang || 'en'), { method: 'POST', headers: { 'content-type': 'audio/wav' }, body: wav });
       const r = await res.json();
       if (r.text) {
         text.value = (text.value.trim() + ' ' + r.text).trim();
@@ -525,6 +531,8 @@ function micBar(sessionId) {
   talk.addEventListener('touchcancel', release);
   talk.addEventListener('contextmenu', (e) => e.preventDefault());
   text.oninput = draw;
+  text.onfocus = () => view.classList.add('typing');
+  text.onblur = () => view.classList.remove('typing');
   lang.onclick = () => {
     localStorage.lang = localStorage.lang === 'fr' ? 'en' : 'fr';
     drawLang();

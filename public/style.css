@@ -178,7 +178,6 @@ main.lost { opacity: .45; }
 .mic[hidden] { display: none; }
 .mic button { min-height: 60px; border: 2px solid var(--ph); color: var(--ph); font-size: 24px; -webkit-user-select: none; user-select: none; touch-action: none; }
 .mic textarea { flex: 0 0 100%; box-sizing: border-box; margin-bottom: 8px; padding: 8px; border: 2px solid var(--faint); background: var(--bg); color: var(--ph); font: 16px/1.4 monospace; resize: none; }
-.mic textarea[hidden] { display: none; }
 .mic .lang { flex: 0 0 60px; margin-right: 10px; }
 .mic .talk { flex: 1; }
 .mic .send { flex: 0 0 96px; margin-left: 10px; }
@@ -188,3 +187,5 @@ main.lost { opacity: .45; }
 .counts { white-space: nowrap; }
 .counts span + span { margin-left: 8px; }
 #full { padding-right: 0; }
+/* room for the last message above the keyboard */
+.typing .subs { display: none; }

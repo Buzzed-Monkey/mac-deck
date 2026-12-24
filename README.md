@@ -35,11 +35,11 @@ Reserve the Mac's address in the router. If it changes, run the command again an
 While this is on, the server leaves the USB link alone, because both would claim the phone's port 4747.
 With ConnectBot closed and the cable in, `deck.mjs open` sets up USB by hand.
 
-## Dictation
+## Replies and dictation
 
-Open a session on the phone, hold **Hold to talk** and speak into the phone. On release the words appear
-in a box where you can fix them or hold again to add more. **Send** submits them to that session. The
-**EN**/**FR** button sets the language you speak.
+Open a session on the phone, type in the box at the bottom and tap **Send**. To dictate, hold **Hold to
+talk** and speak into the phone. On release the words appear in the box, where you can fix them or hold
+again to add more. The **EN**/**FR** button sets the language you speak.
 
 The recording goes to this Mac only, where macOS turns it into text offline (macOS 26 or later) and the
 file is deleted. `Claude Deck Send.app` in `~/.claude-deck` puts the text in the session's Terminal tab,
@@ -51,7 +51,8 @@ characters as pasted text.
 ## Limits
 
 - Usage limits update only when an interactive Claude Code session replies.
-- A question typed as plain text, or any prompt without a hook, is answered on the Mac.
+- A prompt without a hook is answered on the Mac.
+- The phone loses the link when the Mac sleeps. If it stays lost, tap **Mac** in ConnectBot.
 - The first read of a transcript covers its last 32 MB, and the feed shows the last 150 items.
 - Wi-Fi needs the SSH app: Android 7.1 refuses `adb reverse` over Wi-Fi.
 - Reduced-motion settings are honoured from Chrome 74; older phones always animate.
