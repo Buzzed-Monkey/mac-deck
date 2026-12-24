@@ -159,7 +159,7 @@ const openPending = () => deck.pending.filter((p) => !answered.has(p.id)).sort((
 /* ---------- routing ---------- */
 
 function parseRoute() {
-  const m = /^#\/s\/([A-Za-z0-9_-]{1,80})(?:\/a\/([A-Za-z0-9_-]{1,80})|\/(skills|close))?$/.exec(location.hash);
+  const m = /^#\/s\/([A-Za-z0-9_-]{1,80})(?:\/a\/([A-Za-z0-9_-]{1,80})|\/(skills|close|options))?$/.exec(location.hash);
   if (m) return { id: m[1], agent: m[2] || null, page: m[3] || 'session', key: m[1] + '/' + (m[3] || m[2] || '') };
   const page = { '#/new': 'new', '#/graph': 'graph' }[location.hash] || 'deck';
   return { id: null, agent: null, page, key: page };
@@ -244,13 +244,13 @@ function fillRow(row, s) {
   row.className = 'row ' + s.state;
   clear(row);
   const running = s.subagents.filter((a) => a.running).length;
-  const meta = el('div', 'meta');
+  const meta = add(el('div', 'meta'), s.model ? el('span', 'model', s.model) : null);
   if (s.contextPct !== null) {
     const mini = el('span', 'mini');
     for (let i = 0; i < 10; i += 1) add(mini, el('i', i < Math.round(s.contextPct / 10) ? 'on' : ''));
     add(meta, el('span', '', 'context'), mini, el('span', '', Math.round(s.contextPct) + '%'));
   }
-  if (running) add(meta, el('span', 'agents', running + (running === 1 ? ' agent running' : ' agents running')));
+  if (running) add(meta, el('span', 'agents', running + (running === 1 ? ' agent' : ' agents')));
   const doing = s.state === 'needs_you' && s.waitingFor && !s.doing ? s.waitingFor : s.doing;
   add(row,
     add(el('div', 'line'), el('span', 'grow name', s.name), el('span', 'state', STATE_WORD[s.state])),
@@ -316,7 +316,7 @@ function deckScreen() {
           row.href = '#/s/' + s.id;
           rows.set(s.id, row);
         }
-        if (changed(row, [s.state, s.name, s.cwd, s.doing, s.waitingFor, s.contextPct, s.subagents.filter((a) => a.running).length])) fillRow(row, s);
+        if (changed(row, [s.state, s.name, s.cwd, s.model, s.doing, s.waitingFor, s.contextPct, s.subagents.filter((a) => a.running).length])) fillRow(row, s);
         if (list.childNodes[i] !== row) list.insertBefore(row, list.childNodes[i] || null);
       });
       if (sorted.length) { if (empty.parentNode) list.removeChild(empty); } else add(list, empty);
@@ -359,7 +359,7 @@ function sessionScreen(route) {
     session.subagents.filter((a) => a.running || showEnded).forEach((a) => {
       const link = el('a', 'sub' + (a.running ? '' : ' ended'));
       link.href = '#/s/' + route.id + '/a/' + a.id;
-      add(link, add(el('div', 'grow'), el('div', 'grow', a.description || a.type), el('small', '', a.type)),
+      add(link, add(el('div', 'grow'), el('div', 'grow', a.description || a.type), el('small', '', [a.type, a.model].filter(Boolean).join(', '))),
         el('span', 'state', a.running ? 'running' : 'ended'));
       add(subs, link);
     });
@@ -413,7 +413,7 @@ function sessionScreen(route) {
       const agent = route.agent && s.subagents.find((a) => a.id === route.agent);
       head.className = 'sess-head ' + s.state;
       setText(title, agent ? agent.description || agent.type : s.name);
-      setText(sub, agent ? 'agent of ' + s.name : folder(s.cwd) + (s.contextPct === null ? '' : ', context ' + Math.round(s.contextPct) + '%'));
+      setText(sub, agent ? [agent.model, 'agent of ' + s.name].filter(Boolean).join(', ') : [folder(s.cwd), s.model].filter(Boolean).join(', ') + (s.contextPct === null ? '' : ', context ' + Math.round(s.contextPct) + '%'));
       setText(state, agent ? (agent.running ? 'running' : 'ended') : STATE_WORD[s.state]);
       if (close) close.hidden = !s.open;
       const stick = !items.size || atEnd;
@@ -421,6 +421,7 @@ function sessionScreen(route) {
       if (mic) {
         mic.node.hidden = s.kind !== 'interactive' || s.state === 'needs_you';
         if (mic.node.hidden) mic.release();
+        mic.model(s.model);
       }
       if (!route.agent) drawSubs(s);
       drawFeed(detail.feed, stick);
@@ -474,7 +475,10 @@ function micBar(sessionId) {
   const send = el('button', 'send', 'Send');
   const skills = link('#/s/' + sessionId + '/skills', '/');
   skills.setAttribute('aria-label', 'Use a skill');
-  add(node, add(el('div', 'write'), text, skills), lang, talk, send);
+  const options = link('#/s/' + sessionId + '/options', 'Mode');
+  options.classList.add('options');
+  options.setAttribute('aria-label', 'Model, mode and clear');
+  add(node, add(el('div', 'write'), text, options, skills), lang, talk, send);
   text.placeholder = 'Type a reply';
   text.setAttribute('aria-label', 'Reply to this session');
   let press = null; // the hold in progress
@@ -579,7 +583,8 @@ function micBar(sessionId) {
   text.value = drafts.get(sessionId) || '';
   drawLang();
   draw();
-  return { node, release };
+  // The button is named after the model in use.
+  return { node, release, model(name) { setText(options, name.split(' ')[0] || 'Mode'); } };
 }
 
 /* ---------- new, close, skills ---------- */
@@ -709,6 +714,96 @@ function skillScreen(route) {
   return { update() {} };
 }
 
+const MODELS = [['fable', 'Fable', 'For the toughest work'], ['opus', 'Opus', 'For complex and everyday work'],
+  ['sonnet', 'Sonnet', 'Efficient for simpler tasks'], ['haiku', 'Haiku', 'Fastest, for quick answers']];
+const MODES = [['manual', 'Manual', 'Asks before edits and commands'], ['accept edits', 'Accept edits', 'Edits files without asking'],
+  ['plan', 'Plan', 'Makes a plan and changes nothing'], ['auto', 'Auto', 'Works alone and blocks risky actions']];
+
+function optionScreen(route) {
+  const body = page('Model, mode, clear', '#/s/' + route.id);
+  let busy = false;
+  let mode = null;
+
+  async function change(action, value) {
+    busy = true;
+    draw();
+    try {
+      return await post('/api/control', { sessionId: route.id, action, value });
+    } catch (e) {
+      return { error: 'No answer from the Mac. Check the session there.' };
+    } finally {
+      busy = false;
+      draw();
+    }
+  }
+
+  function choices(list, pick) {
+    const box = el('div');
+    const buttons = list.map((x) => {
+      const now = el('span', 'state');
+      const b = add(el('button', 'sub pick'), add(el('div', 'grow'), el('div', 'grow', x[1]), el('small', '', x[2])), now);
+      b.onclick = () => pick(x[0], x[1]);
+      add(box, b);
+      return { b, now, x };
+    });
+    return { box, draw(current) {
+      buttons.forEach((c) => {
+        const on = c.x[0] === current;
+        c.b.disabled = busy;
+        c.b.setAttribute('aria-pressed', String(on));
+        setText(c.now, on ? 'now' : '');
+      });
+    } };
+  }
+
+  const models = choices(MODELS, async (value, label) => {
+    const r = await change('model', value);
+    notice(r.error || 'Switched to ' + label + '.');
+    poll();
+  });
+  const modes = choices(MODES, async (value, label) => {
+    const r = await change('mode', value);
+    if (r.mode) mode = r.mode;
+    notice(r.error || (r.mode === value ? label + ' mode is on.' : 'Claude stayed in ' + r.mode + ' mode.'));
+    draw();
+  });
+  const wipe = el('button', 'act', 'Clear chat');
+  const keep = el('button', 'act', 'Keep it');
+  keep.hidden = true;
+  keep.onclick = () => { keep.hidden = true; setText(wipe, 'Clear chat'); wipe.className = 'act'; };
+  wipe.onclick = async () => {
+    if (keep.hidden) {
+      keep.hidden = false;
+      setText(wipe, 'Yes, clear it');
+      wipe.className = 'act go';
+      return;
+    }
+    const r = await change('clear');
+    notice(r.error || 'Chat cleared.');
+    if (r.id) location.replace('#/s/' + r.id);
+    else keep.onclick();
+  };
+
+  function draw() {
+    const s = deck.sessions.find((x) => x.id === route.id);
+    models.draw(s && s.model.split(' ')[0].toLowerCase());
+    modes.draw(mode);
+    wipe.disabled = keep.disabled = busy;
+  }
+
+  add(body, el('h3', 'part', 'Model'), models.box,
+    el('p', 'fine', 'Also becomes the default for new sessions. Mid-chat, Claude re-reads the whole chat, which uses more of your limit.'),
+    el('h3', 'part', 'Mode'), modes.box,
+    el('h3', 'part', 'Clear'), el('p', 'fine', 'Starts an empty chat in the same window. The old one is kept: claude --resume'),
+    add(el('div', 'actions'), keep, wipe));
+  change('mode', '').then((r) => {
+    if (r.mode) mode = r.mode;
+    else notice(r.error);
+    draw();
+  });
+  return { update: draw };
+}
+
 /* ---------- agent graph ---------- */
 
 function graphScreen() {
@@ -718,10 +813,10 @@ function graphScreen() {
   const svg = (tag) => document.createElementNS('http://www.w3.org/2000/svg', tag);
   let nodes = [];
 
-  function node(parent, cls, href, name, state, doing) {
+  function node(parent, cls, href, name, state, doing, model) {
     const a = el(href ? 'a' : 'div', 'node ' + cls);
     if (href) a.href = href;
-    add(a, add(el('div', 'line'), el('span', 'grow name', name), el('span', 'state', state)), doing ? el('p', 'doing', doing) : null);
+    add(a, add(el('div', 'line'), el('span', 'grow name', name), el('span', 'state', state)), doing ? add(el('p', 'doing'), model ? el('b', '', model) : null, document.createTextNode(doing)) : null);
     add(box, a);
     const n = { a, parent, live: / (working|needs_you)/.test(' ' + cls) };
     nodes.push(n);
@@ -754,15 +849,15 @@ function graphScreen() {
     update() {
       const sessions = deck.sessions.filter((s) => s.open)
         .sort((a, b) => STATE_ORDER.indexOf(a.state) - STATE_ORDER.indexOf(b.state) || (b.startedAt || 0) - (a.startedAt || 0));
-      const shown = sessions.map((s) => ({ s: [s.id, s.name, s.state, s.cwd, s.doing || s.waitingFor], agents: s.subagents.filter((a) => a.running) }));
+      const shown = sessions.map((s) => ({ s: [s.id, s.name, s.state, s.cwd, s.doing || s.waitingFor, s.model], agents: s.subagents.filter((a) => a.running) }));
       if (!changed(box, shown)) return;
       clear(box);
       nodes = [];
       const count = shown.reduce((n, x) => n + x.agents.length, 0);
       const mac = node(null, 'mac', null, 'this mac', sessions.length + (sessions.length === 1 ? ' session, ' : ' sessions, ') + count + (count === 1 ? ' agent' : ' agents'));
       sessions.forEach((s, i) => {
-        const parent = node(mac, 'session ' + s.state, '#/s/' + s.id, s.name, STATE_WORD[s.state], folder(s.cwd) + ': ' + (shown[i].s[4] || 'nothing yet'));
-        shown[i].agents.forEach((a) => node(parent, 'agent working', '#/s/' + s.id + '/a/' + a.id, a.description || a.type, a.type.split(':').pop(), a.doing || 'starting'));
+        const parent = node(mac, 'session ' + s.state, '#/s/' + s.id, s.name, STATE_WORD[s.state], folder(s.cwd) + ': ' + (shown[i].s[4] || 'nothing yet'), s.model);
+        shown[i].agents.forEach((a) => node(parent, 'agent working', '#/s/' + s.id + '/a/' + a.id, a.description || a.type, a.type.split(':').pop(), a.doing || 'starting', a.model));
       });
       if (!sessions.length) add(box, el('p', 'empty', 'No open sessions.'));
       wires();
@@ -770,7 +865,7 @@ function graphScreen() {
   };
 }
 
-const SCREENS = { deck: deckScreen, session: sessionScreen, new: newScreen, close: closeScreen, skills: skillScreen, graph: graphScreen };
+const SCREENS = { deck: deckScreen, session: sessionScreen, new: newScreen, close: closeScreen, skills: skillScreen, options: optionScreen, graph: graphScreen };
 
 /* ---------- pending ---------- */
 

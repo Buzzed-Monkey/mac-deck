@@ -56,7 +56,19 @@ characters as pasted text.
 - **X** in a session closes it after a confirmation. The conversation is kept: `claude --resume`.
 - **/** next to the reply box lists that session's skills, most used first. Picking one puts it in the box.
   Skills that only you can start, and built-in commands, are not listed, but can be typed.
-- **Agent graph** shows the open sessions, their running agents and what each is doing.
+- **Agent graph** shows the open sessions, their running agents, what each is doing and on which model.
+
+## Model, mode and clear
+
+The button beside **/** carries the name of the session's model and opens these three:
+
+- **Model** types `/model` in the session. As on the Mac, this also changes the default for new sessions, and
+  in the middle of a chat Claude re-reads all of it. An agent keeps the model it was started with.
+- **Mode** presses Shift+Tab until the Terminal window shows the mode you picked. Bypass permissions is not offered.
+- **Clear** types `/clear`. The phone follows to the new, empty chat; the old one is in `claude --resume`.
+
+Model and clear wait until Claude has finished. A half-typed message on the Mac is set aside first (Claude shows
+"draft stashed") and comes back after the next message, or with Ctrl+S.
 
 ## Limits
 

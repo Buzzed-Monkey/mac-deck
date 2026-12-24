@@ -1,4 +1,4 @@
-// Dictation from the phone: its recording becomes text on this Mac, and the text goes to a session's Terminal tab.
+// Dictation from the phone: its recording becomes text on this Mac. Text and mode switches go to a session's Terminal tab.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -12,6 +12,7 @@ const MESSAGES = {
   'no-access': 'On the Mac, allow "Claude Deck Send" to control Terminal in System Settings, Privacy & Security, Automation.',
   'no-tab': 'Not available: this session is not in the Mac\'s Terminal app.',
   cancelled: 'Not sent: Claude just asked something.',
+  'no-mode': 'The mode is not visible in that Terminal window.',
 };
 
 const exec = (cmd, args, timeout = 8000) => new Promise((resolve, reject) => {
@@ -44,7 +45,8 @@ export function createVoice({ home, launch = launchHelper(home), ps = psOf, reco
 
   const transcribe = (wav, lang) => withFile(wav, async (file) => (await recognise(LOCALES[lang], file)).trim());
 
-  async function send(sessionId, pid, text) {
+  // action: 'send', 'model' (confirms Claude's question about switching) or 'mode' (text is the mode, empty to read it).
+  async function send(sessionId, pid, text, action = 'send') {
     if (sending.has(sessionId)) return { error: 'Still sending the last message.' };
     const [tty, stat] = pid ? (await ps(pid)).trim().split(/\s+/) : [];
     if (!/^ttys\d+$/.test(tty)) return { error: MESSAGES['no-tab'] };
@@ -53,10 +55,11 @@ export function createVoice({ home, launch = launchHelper(home), ps = psOf, reco
     return withFile(text, async (file) => {
       sending.set(sessionId, file);
       try {
-        await launch([`/dev/${tty}`, file]);
+        await launch([`/dev/${tty}`, file, action]);
         for (const end = Date.now() + waitMs; Date.now() < end;) {
           let state = '';
           try { state = fs.readFileSync(`${file}.status`, 'utf8'); } catch { /* not finished */ }
+          if (state.startsWith('mode:')) return { ok: true, mode: state.slice(5) };
           if (state) return state === 'done' ? { ok: true } : { error: MESSAGES[state] || state };
           await new Promise((r) => setTimeout(r, 40));
         }

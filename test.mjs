@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
+import vm from 'node:vm';
 import { execFile, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import * as data from './claude-data.mjs';
@@ -437,4 +438,73 @@ test('wifi key: only a bare public key is accepted, and it is locked to the dash
     assert.throws(() => writeWifi({ home, address: '1.2.3.4', cidr: '1.2.3.0/24', user: 'u', port: 1, publicKey: bad }), /public key/);
   }
   assert.equal(wifiOn(home), false);
+});
+
+test('Terminal helper: switches mode by what the screen shows, keeps a draft, confirms a model switch', () => {
+  const MODES = ['manual mode', 'accept edits', 'plan mode', 'auto mode', 'bypass permissions'];
+  function helper({ cycle, mode = 0, box = '', dialog = false }) {
+    const typed = [];
+    const tab = { contents: () => (dialog && typed.length === 1
+      ? 'Switch model?\n \u276f Yes, switch to Sonnet 5.6\n   No, go back\n'
+      : `we said plan mode on\n\u276f earlier message\n\u276f\u00a0${box}\n\u2500\u2500\u2500\n  5h 9%\n  \u23f5\u23f5 ${MODES[cycle[mode]]} on (shift+tab)\n`) };
+    const terminal = { doScript(keys) {
+      typed.push(keys);
+      mode = (mode + keys.split('\u001b[Z').length - 1) % cycle.length;
+    } };
+    const context = vm.createContext({ ObjC: { import() {} }, delay() {} });
+    vm.runInContext(fs.readFileSync(new URL('./send-helper.js', import.meta.url), 'utf8'), context);
+    context.find = () => tab;
+    context.Application = () => Object.assign(terminal, { running: () => true });
+    return { typed, act: (action, text) => { context.read = () => text; return context.act('/dev/ttys001', 'f', action); } };
+  }
+  const all = [0, 1, 2, 3];
+  let h = helper({ cycle: all, mode: 3 });
+  assert.equal(h.act('mode', ''), 'mode:auto');
+  assert.deepEqual(h.typed, []);
+  assert.equal(h.act('mode', 'plan'), 'mode:plan');
+  assert.deepEqual(h.typed, ['\u001b[Z'.repeat(3)]);
+  h = helper({ cycle: [0, 1, 2, 4, 3], mode: 2, box: 'half a thought' });
+  assert.equal(h.act('mode', 'auto'), 'mode:auto', 'also when the session has one more mode');
+  assert.ok(h.typed.every((keys) => keys.startsWith('\u0013')), 'a draft is set aside, not submitted');
+  assert.equal(helper({ cycle: [0, 1, 2] }).act('mode', 'auto').startsWith('mode:'), true, 'stops when a mode is not offered');
+  h = helper({ cycle: all, dialog: true });
+  assert.equal(h.act('model', '/model sonnet'), 'done');
+  assert.deepEqual(h.typed, ['\u001b[200~/model sonnet\u001b[201~', '']);
+  assert.equal(helper({ cycle: all }).act('send', null), 'cancelled');
+});
+
+test('model, mode and clear: checked values only, and clear follows the new session', async (t) => {
+  const sent = [];
+  const agent = { status: 'idle', pid: 7 };
+  const s = await start(agent, () => ({ cancel() {}, send: async (id, pid, text, action) => {
+    sent.push([text, action]);
+    if (text === '/clear') agent.sessionId = 's2';
+    return action === 'mode' ? { ok: true, mode: text || 'auto' } : { ok: true };
+  } }));
+  t.after(s.stop);
+  const post = async (body, headers = {}) => s.call('POST', '/api/control', {
+    headers: { ...s.cookie, origin: s.origin, 'content-type': 'application/json', ...headers }, body: line({ sessionId: 's1', ...body }) });
+  for (const bad of [{ action: 'model', value: 'opus\n!rm' }, { action: 'mode', value: 'bypass permissions' }, { action: 'x' }]) assert.equal((await post(bad)).status, 400);
+  assert.equal((await post({ action: 'clear' }, { origin: 'http://evil' })).status, 403);
+  assert.deepEqual(sent, []);
+  assert.deepEqual((await post({ action: 'mode', value: '' })).body, { ok: true, mode: 'auto' });
+  assert.deepEqual((await post({ action: 'model', value: 'sonnet' })).body, { ok: true });
+  assert.deepEqual(sent, [['', 'mode'], ['/model sonnet', 'model']]);
+  agent.status = 'busy';
+  assert.match((await post({ action: 'clear' })).body.error, /Wait/);
+  assert.equal((await post({ action: 'mode', value: 'plan' })).body.mode, 'plan');
+  agent.status = 'idle';
+  assert.deepEqual((await post({ action: 'clear' })).body, { ok: true, id: 's2' });
+});
+
+test('model names: from the transcript, readable, and not lost between reads', () => {
+  assert.equal(data.modelName('claude-opus-5-6'), 'Opus 5.6');
+  assert.equal(data.modelName('claude-sonnet-5-20270101'), 'Sonnet 5');
+  assert.equal(data.modelName('claude-fable-5-2[1m]'), 'Fable 5.2');
+  assert.equal(data.modelName('sonnet'), 'Sonnet');
+  assert.equal(data.modelName('my-proxy'), 'my-proxy');
+  assert.equal(data.modelName(undefined), '');
+  const says = (model) => line({ type: 'assistant', message: { model, content: [] } });
+  assert.equal(data.parseTranscript(`${says('claude-opus-5-6')}\n${says('<synthetic>')}`).model, 'claude-opus-5-6');
+  assert.equal(data.parseTranscript('', new Map(), 'claude-opus-5-6').model, 'claude-opus-5-6');
 });

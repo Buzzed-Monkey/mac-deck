@@ -16,7 +16,7 @@ try {
     const file = path.join(dir, `${input.session_id}.json`);
     const tmp = `${file}.${process.pid}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify({
-      rate_limits: input.rate_limits, context_window: input.context_window, savedAt: Date.now(),
+      rate_limits: input.rate_limits, context_window: input.context_window, model: input.model && input.model.id, savedAt: Date.now(),
     }), { mode: 0o600 });
     fs.renameSync(tmp, file);
   }

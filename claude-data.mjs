@@ -15,6 +15,12 @@ export function clip(text, max) {
   return s.length > max ? s.slice(0, max - 1) + '…' : s;
 }
 
+// 'claude-opus-5-6' becomes 'Opus 5.6' and 'sonnet' becomes 'Sonnet'. Other ids stay as they are.
+export function modelName(id) {
+  const m = /^(?:claude-)?([a-z]+)(?:-(\d+)(?:-(\d{1,2}))?(?!\d)|$)/.exec(String(id || ''));
+  return m ? m[1][0].toUpperCase() + m[1].slice(1) + (m[2] ? ' ' + m[2] : '') + (m[3] ? '.' + m[3] : '') : clip(id || '', 40);
+}
+
 // For one-line previews: drop markdown marks and collapse whitespace.
 export const oneLine = (s) => clip(String(s).replace(/\*\*|`|^#+ /gm, '').replace(/\s+/g, ' ').trim(), 140);
 
@@ -51,10 +57,11 @@ function addSkills(known, { isInitial, names, content }) {
   return skills;
 }
 
-export function parseTranscript(text, known = new Map()) {
+export function parseTranscript(text, known = new Map(), lastModel = '') {
   const items = [];
   const times = [];
   let skills = known;
+  let model = lastModel;
   for (const line of text.split('\n')) {
     let o;
     try { o = JSON.parse(line); } catch { continue; }
@@ -62,6 +69,7 @@ export function parseTranscript(text, known = new Map()) {
     if (!o || (o.type !== 'user' && o.type !== 'assistant') || !o.message) continue;
     const t = Date.parse(o.timestamp) || 0;
     if (t) times.push(t);
+    if (o.message.model && o.message.model !== '<synthetic>') model = String(o.message.model);
     if (o.isMeta || o.isCompactSummary) continue;
     const content = o.message.content;
     const blocks = typeof content === 'string' ? [{ type: 'text', text: content }] : content;
@@ -86,7 +94,7 @@ export function parseTranscript(text, known = new Map()) {
       if (body) items.push({ key: `${o.uuid || t}:${n}`, t, who, text: clip(body, who === 'error' ? 600 : 4000) });
     });
   }
-  return { items: items.slice(-FEED_MAX), times, skills };
+  return { items: items.slice(-FEED_MAX), times, skills, model };
 }
 
 // True once the newest call matching this tool and input, made around `since`, has its result.
@@ -120,7 +128,7 @@ export function readTail(file, size = fs.statSync(file).size) {
 }
 
 const cache = new Map();
-const EMPTY = { items: [], times: [], skills: new Map() };
+const EMPTY = { items: [], times: [], skills: new Map(), model: '' };
 
 // Follows a transcript as it grows. Single lines can be megabytes (images), so a small tail is not enough.
 // shortcut: the first read starts at most 32 MB from the end; raise it if huge sessions look cut off.
@@ -141,11 +149,12 @@ export function readTranscript(file, firstRead = 32 * TAIL_BYTES) {
       const stop = read.lastIndexOf(10) + 1;
       if (stop) {
         const start = c.skip ? read.indexOf(10) + 1 : 0;
-        const more = parseTranscript(read.toString('utf8', start, stop), c.data.skills);
+        const more = parseTranscript(read.toString('utf8', start, stop), c.data.skills, c.data.model);
         c.data = {
           items: c.data.items.concat(more.items).slice(-FEED_MAX),
           times: c.data.times.concat(more.times).slice(-20000),
           skills: more.skills,
+          model: more.model,
         };
         c.end += stop;
         c.skip = false;
@@ -198,6 +207,7 @@ export function readSubagents(transcript, parentAlive, now) {
       id: m[1],
       type: String((meta && meta.agentType) || 'agent'),
       description: String((meta && meta.description) || ''),
+      model: modelName(meta && meta.model),
       running: Boolean(parentAlive && meta && !meta.finished && now - mtime < RUNNING_MS),
       mtime,
       file,

@@ -17,6 +17,8 @@ const CLAUDE_DIR = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.cl
 const PUBLIC = fileURLToPath(new URL('./public/', import.meta.url));
 const BODY_MAX = 5 * 1024 * 1024;
 const COOKIE = 'claude_deck';
+const MODELS = ['fable', 'opus', 'sonnet', 'haiku']; // Claude's names for the latest of each
+const MODES = ['manual', 'accept edits', 'plan', 'auto'];
 
 const STATIC = {
   '/': ['index.html', 'text/html; charset=utf-8'],
@@ -135,6 +137,7 @@ export function buildDecision(item, { behavior, answers, message }) {
 export function createServer({ home = HOME, claudeDir = CLAUDE_DIR, listAgents = claudeAgents, sweepMs = 2000, voice = createVoice({ home }), sessions: control = createSessions({ home }) } = {}) {
   const key = loadKey(home);
   const pending = new Map();
+  const models = new Map(); // pid -> last known model: a chat that was just cleared does not name one yet
   let agentsAt = 0;
   let agentsNow = Promise.resolve([]);
 
@@ -185,7 +188,7 @@ export function createServer({ home = HOME, claudeDir = CLAUDE_DIR, listAgents =
 
   function buildSession(id, agent, items, status, now) {
     const transcript = data.findTranscript(claudeDir, id);
-    const main = transcript ? data.readTranscript(transcript) : { items: [], times: [], skills: new Map() };
+    const main = transcript ? data.readTranscript(transcript) : { items: [], times: [] };
     const subagents = data.readSubagents(transcript, Boolean(agent.pid), now);
     let times = main.times;
     const lastDone = (list) => [...list].reverse().find((i) => i.who === 'tool' || i.who === 'claude' || i.who === 'error');
@@ -194,8 +197,11 @@ export function createServer({ home = HOME, claudeDir = CLAUDE_DIR, listAgents =
       const own = data.readTranscript(sub.file);
       times = times.concat(own.times);
       const did = sub.running && lastDone(own.items);
+      if (own.model) sub.model = data.modelName(own.model); // the start record can hold just 'sonnet'
       sub.doing = did ? data.oneLine(did.text) : '';
     }
+    const model = data.modelName((status && status.model) || main.model) || models.get(agent.pid) || ''; // the status line knows a switch before the next reply
+    if (agent.pid) models.set(agent.pid, model);
     const state = data.deriveState(agent, items.length > 0);
     const last = lastDone(main.items);
     const cwd = String(agent.cwd || (items[0] && items[0].cwd) || '');
@@ -209,6 +215,7 @@ export function createServer({ home = HOME, claudeDir = CLAUDE_DIR, listAgents =
       open: Boolean(agent.pid),
       waitingFor: agent.waitingFor ? String(agent.waitingFor) : null,
       doing: items[0] ? pendingSummary(items[0]) : last ? data.oneLine(last.text) : '',
+      model,
       contextPct: Number.isFinite(context) ? context : null,
       subagents: subagents.map(({ file, mtime, ...sub }) => sub),
       activity: data.activityCounts(times, now),
@@ -276,13 +283,46 @@ export function createServer({ home = HOME, claudeDir = CLAUDE_DIR, listAgents =
     const { sessionId } = body;
     const text = typeof body.text === 'string' ? cleanText(body.text) : '';
     if (!text || text.length > 10000) return reply(res, 400, { error: 'bad text' });
+    const agent = await typable(res, sessionId);
+    if (agent) reply(res, 200, await voice.send(sessionId, agent.pid, text));
+  }
+
+  // The session's agent if keys can safely be typed there; otherwise says why not and returns null.
+  async function typable(res, sessionId) {
     // Fresh, not cached: Return in an open dialog would mean "Yes".
     const agent = (await listAgents()).find((a) => a && a.sessionId === sessionId);
-    if (!agent) return reply(res, 404, { error: 'no such session' });
-    if (agent.status === 'waiting' || [...pending.values()].some((p) => p.sessionId === sessionId)) {
-      return reply(res, 200, { error: 'Answer what Claude is asking first.' });
+    if (!agent) reply(res, 404, { error: 'no such session' });
+    else if (agent.status === 'waiting' || [...pending.values()].some((p) => p.sessionId === sessionId)) {
+      reply(res, 200, { error: 'Answer what Claude is asking first.' });
+    } else return agent;
+    return null;
+  }
+
+  // Model, mode and clear. An empty mode only reads the current one.
+  async function change(req, res) {
+    const body = await phonePost(req, res);
+    if (!body) return;
+    const { sessionId, action, value } = body;
+    if (!(action === 'clear' || (action === 'model' && MODELS.includes(value)) || (action === 'mode' && ['', ...MODES].includes(value)))) {
+      return reply(res, 400, { error: 'bad action' });
     }
-    return reply(res, 200, await voice.send(sessionId, agent.pid, text));
+    const agent = await typable(res, sessionId);
+    if (!agent) return;
+    if (action === 'mode') return reply(res, 200, await voice.send(sessionId, agent.pid, value, 'mode'));
+    if (agent.status === 'busy') return reply(res, 200, { error: 'Wait until Claude has finished, then try again.' });
+    if (action === 'model') return reply(res, 200, await voice.send(sessionId, agent.pid, `/model ${value}`, 'model'));
+    const sent = await voice.send(sessionId, agent.pid, '/clear');
+    if (sent.error) return reply(res, 200, sent);
+    // Claude goes on under a new session id, which the phone has to follow.
+    for (const end = Date.now() + 4000; Date.now() < end;) {
+      const now = (await listAgents()).find((a) => a && a.pid === agent.pid);
+      if (now && now.sessionId !== sessionId) {
+        agentsAt = 0;
+        return reply(res, 200, { ok: true, id: now.sessionId });
+      }
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    return reply(res, 200, { error: 'Not cleared yet. Check it on the Mac.' });
   }
 
   async function start(req, res) {
@@ -357,6 +397,7 @@ export function createServer({ home = HOME, claudeDir = CLAUDE_DIR, listAgents =
     if (req.method === 'POST' && p === '/api/answer') return answer(req, res);
     if (req.method === 'POST' && p === '/api/voice') return transcribe(req, res, url.searchParams.get('lang'));
     if (req.method === 'POST' && p === '/api/send') return send(req, res);
+    if (req.method === 'POST' && p === '/api/control') return change(req, res);
     if (req.method === 'POST' && p === '/api/new') return start(req, res);
     if (req.method === 'POST' && p === '/api/close') return close(req, res);
     if (req.method === 'GET' && p === '/api/folders') return reply(res, 200, { folders: control.folders() });
