@@ -1,0 +1,11 @@
+{
+  "id": "/mac",
+  "name": "Mac Deck",
+  "short_name": "Mac Deck",
+  "start_url": "/mac",
+  "scope": "/",
+  "display": "fullscreen",
+  "background_color": "#f2f2f7",
+  "theme_color": "#f2f2f7",
+  "icons": [{ "src": "/mac/icon.png", "sizes": "192x192", "type": "image/png" }]
+}

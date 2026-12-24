@@ -9,6 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as data from './claude-data.mjs';
 import { LOCALES, cleanText, createVoice } from './voice.mjs';
 import { createSessions } from './sessions.mjs';
+import { createMac } from './mac.mjs';
 import { wifiOn } from './wifi.mjs';
 
 export const PORT = Number(process.env.DECK_PORT) || 4747;
@@ -26,6 +27,11 @@ const STATIC = {
   '/style.css': ['style.css', 'text/css; charset=utf-8'],
   '/manifest.json': ['manifest.json', 'application/manifest+json'],
   '/icon.png': ['icon.png', 'image/png'],
+  '/mac': ['mac/index.html', 'text/html; charset=utf-8'],
+  '/mac/app.js': ['mac/app.js', 'text/javascript; charset=utf-8'],
+  '/mac/style.css': ['mac/style.css', 'text/css; charset=utf-8'],
+  '/mac/manifest.json': ['mac/manifest.json', 'application/manifest+json'],
+  '/mac/icon.png': ['mac/icon.png', 'image/png'],
   '/vt323-latin.woff2': ['vt323-latin.woff2', 'font/woff2'],
   '/vt323-latin-ext.woff2': ['vt323-latin-ext.woff2', 'font/woff2'],
 };
@@ -145,7 +151,7 @@ export function buildDecision(item, { behavior, answers, message }) {
   };
 }
 
-export function createServer({ home = HOME, claudeDir = CLAUDE_DIR, listAgents = claudeAgents, lastInput = terminalInput, sweepMs = 2000, voice = createVoice({ home }), sessions: control = createSessions({ home }) } = {}) {
+export function createServer({ home = HOME, claudeDir = CLAUDE_DIR, listAgents = claudeAgents, lastInput = terminalInput, sweepMs = 2000, voice = createVoice({ home }), sessions: control = createSessions({ home }), mac = createMac({ home }) } = {}) {
   const key = loadKey(home);
   const pending = new Map();
   const models = new Map(); // pid -> last known model: a chat that was just cleared does not name one yet
@@ -375,6 +381,20 @@ export function createServer({ home = HOME, claudeDir = CLAUDE_DIR, listAgents =
       .sort((a, b) => b.uses - a.uses || a.name.localeCompare(b.name)) });
   }
 
+  async function tapMac(req, res) {
+    const body = await phonePost(req, res);
+    if (!body) return;
+    const result = await mac.tap(body.id, body.value);
+    return result ? reply(res, 200, result) : reply(res, 400, { error: 'unknown button' });
+  }
+
+  async function macIcon(res, name) {
+    const png = await mac.icon(name);
+    if (!png) return reply(res, 404, { error: 'no icon' });
+    res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'private, max-age=86400' });
+    return res.end(png);
+  }
+
   async function answer(req, res) {
     const body = await phonePost(req, res);
     if (!body) return;
@@ -419,6 +439,9 @@ export function createServer({ home = HOME, claudeDir = CLAUDE_DIR, listAgents =
     if (req.method === 'POST' && p === '/api/voice') return transcribe(req, res, url.searchParams.get('lang'));
     if (req.method === 'POST' && p === '/api/send') return send(req, res);
     if (req.method === 'POST' && p === '/api/control') return change(req, res);
+    if (req.method === 'POST' && p === '/api/mac') return tapMac(req, res);
+    if (req.method === 'GET' && p === '/api/mac') return reply(res, 200, await mac.state());
+    if (req.method === 'GET' && p === '/api/mac/icon') return macIcon(res, url.searchParams.get('app'));
     if (req.method === 'POST' && p === '/api/new') return start(req, res);
     if (req.method === 'POST' && p === '/api/close') return close(req, res);
     if (req.method === 'GET' && p === '/api/folders') return reply(res, 200, { folders: control.folders() });

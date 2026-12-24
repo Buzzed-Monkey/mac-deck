@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import * as data from './claude-data.mjs';
 import { createServer, usbSerial } from './server.mjs';
 import { createVoice } from './voice.mjs';
+import { createMac, keyArgs } from './mac.mjs';
 import { createSessions } from './sessions.mjs';
 import { authorizedKey, writeWifi, wifiOn } from './wifi.mjs';
 import { installSettings, uninstallSettings } from './deck.mjs';
@@ -111,12 +112,12 @@ test('usb device selection ignores network and unauthorized entries', () => {
   assert.equal(usbSerial('List of devices attached\n'), null);
 });
 
-async function start(agent = {}, voiceFor = () => undefined, sessionsFor = () => undefined, lastInput = async () => 0) {
+async function start(agent = {}, voiceFor = () => undefined, sessionsFor = () => undefined, lastInput = async () => 0, macFor = () => undefined) {
   const home = tmp();
   const claudeDir = tmp();
   fs.mkdirSync(path.join(claudeDir, 'projects', 'p'), { recursive: true });
   const server = createServer({ home, claudeDir, listAgents: async () => [
-    { sessionId: 's1', cwd: '/x/proj', pid: 1, status: 'waiting', kind: 'interactive', ...agent }], lastInput, sweepMs: 30, voice: voiceFor(home), sessions: sessionsFor(home) });
+    { sessionId: 's1', cwd: '/x/proj', pid: 1, status: 'waiting', kind: 'interactive', ...agent }], lastInput, sweepMs: 30, voice: voiceFor(home), sessions: sessionsFor(home), mac: macFor(home) });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const port = server.address().port;
   const key = fs.readFileSync(path.join(home, 'key'), 'utf8');
@@ -425,9 +426,9 @@ test('uninstall keeps later edits; a foreign status line stops install; no file 
 test('page files avoid what Chrome 56 lacks', () => {
   const read = (f) => fs.readFileSync(path.join(root, 'public', f), 'utf8').replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$/gm, '');
   const js = read('app.js');
-  assert.doesNotMatch(js, /\?\.|\?\?|\.\.\.[\w[{]|catch *\{|padStart|replaceChildren|fromEntries|\.flat\(|AbortController|^(import|export) |\.finally\(|innerHTML|,\s*\)/m);
+  for (const code of [js, read('mac/app.js')]) assert.doesNotMatch(code, /\?\.|\?\?|\.\.\.[\w[{]|catch *\{|padStart|replaceChildren|fromEntries|\.flat\(|AbortController|^(import|export) |\.finally\(|innerHTML|,\s*\)/m);
   assert.match(js, /credentials: 'same-origin'/); // Chrome 56 fetch sends no cookie by default
-  assert.doesNotMatch(read('style.css'), /grid|[^a-z-]gap:|\binset *:|[( :](min|max|clamp)\(|aspect-ratio|focus-visible/);
+  for (const css of [read('style.css'), read('mac/style.css').replace(/\.grid/g, '')]) assert.doesNotMatch(css, /grid|[^a-z-]gap:|\binset *:|[( :](min|max|clamp)\(|aspect-ratio|focus-visible/);
 });
 
 test('wifi key: only a bare public key is accepted, and it is locked to the dashboard', () => {
@@ -538,4 +539,58 @@ test('a session is finished until it is looked at on the Mac or the phone', asyn
   assert.equal(await state(), 'idle');
   file({ status: 'idle', statusUpdatedAt: Date.now() + 5000, promptedAt: end });
   assert.equal(await state(), 'finished', 'the next answer counts again');
+});
+
+test('Mac Deck: a tap runs only what the config file says', async (t) => {
+  const ran = [];
+  const configFile = path.join(tmp(), 'c.json');
+  fs.writeFileSync(configFile, line({
+    snip: [{ label: 'Snip', run: { app: 'Screenshot' } }], apps: ['Notes'],
+    buttons: [{ label: 'Site', run: { open: 'https://x.test' } }, { label: 'Odd', run: { open: '-a Calculator' } }, { label: 'Copy', run: { keys: 'cmd+c' } }],
+  }));
+  let access = 'no-access';
+  const s = await start({}, undefined, undefined, undefined, (home) => createMac({ home, configFile, exec: async (cmd, args) => {
+    if (cmd === 'shortcuts') return 'Mine\n';
+    if (args[1] === 'get volume settings') return 'output volume:40, input volume:0, alert volume:100, output muted:false\n';
+    ran.push([cmd, ...args]);
+    if (args.includes('keys')) fs.writeFileSync(args.at(-1), access);
+    return '';
+  } }));
+  t.after(s.stop);
+  const post = async (id, value, headers = {}) => s.call('POST', '/api/mac', {
+    headers: { ...s.cookie, origin: s.origin, 'content-type': 'application/json', ...headers }, body: line({ id, value }) });
+
+  const { body } = await s.call('GET', '/api/mac', { headers: s.cookie });
+  assert.deepEqual([body.volume, body.muted, body.micOff, body.shortcuts], [40, false, true, ['Mine']]);
+  assert.equal(JSON.stringify(body).includes('x.test'), false);
+  assert.equal((await post('apps/Notes', undefined, { origin: 'http://evil' })).status, 403);
+  assert.equal((await post('apps/Notes', undefined, { cookie: '' })).status, 401);
+  assert.equal((await s.call('GET', '/api/mac/icon?app=../../key', { headers: s.cookie })).status, 404);
+  for (const [id, value] of [['apps/Calculator'], ['shortcut/Other'], ['media/constructor'], ['volume', '1" & do shell script "x'], ['volume', 101], [undefined], [{}]]) {
+    assert.equal((await post(id, value)).status, 400);
+  }
+  assert.match((await post('buttons/Odd')).body.error, /did not work/);
+  assert.deepEqual(ran, []);
+
+  assert.equal((await post('apps/Notes')).body.ok, true);
+  assert.equal((await post('snip/Snip')).body.ok, true);
+  assert.equal((await post('buttons/Site')).body.ok, true);
+  assert.equal((await post('volume', 30)).body.ok, true);
+  await post('mic');
+  assert.deepEqual(ran, [['open', '-a', 'Notes'], ['open', '-a', 'Screenshot'], ['open', 'https://x.test'],
+    ['osascript', '-e', 'set volume output volume 30 without output muted'], ['osascript', '-e', 'set volume input volume 50']]);
+  assert.match((await post('buttons/Copy')).body.error, /Accessibility/);
+  access = 'done';
+  assert.deepEqual((await post('buttons/Copy')).body, { ok: true });
+  assert.deepEqual(keyArgs('ctrl+cmd+shift+4'), ['keys', String(0x160000), '21']);
+  assert.throws(() => keyArgs('cmd+q'));
+});
+
+test('Mac Deck: the buttons in mac-deck.json are complete', () => {
+  const c = JSON.parse(fs.readFileSync(path.join(root, 'mac-deck.json'), 'utf8'));
+  const icons = fs.readFileSync(path.join(root, 'public', 'mac', 'app.js'), 'utf8');
+  for (const b of [...c.snip, ...c.buttons]) {
+    assert.ok(icons.includes(`\n  ${b.icon}: '`), b.label);
+    if (b.run.keys) keyArgs(b.run.keys);
+  }
 });

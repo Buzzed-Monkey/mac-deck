@@ -1,4 +1,4 @@
-// node deck.mjs install | uninstall | open | wifi '<public key>' | wifi off
+// node deck.mjs install | uninstall | open [mac] | wifi '<public key>' | wifi off
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -7,6 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { HOME, PORT, loadKey, usbSerial } from './server.mjs';
 import { sendApp, transcriber } from './voice.mjs';
+import { keysApp } from './mac.mjs';
 import { SSH_PORT, sshDir, writeWifi } from './wifi.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -183,6 +184,7 @@ function wifi() {
 }
 
 const SEND_ID = 'com.claude-deck.send';
+const KEYS_ID = 'com.claude-deck.keys';
 
 function buildVoice() {
   run('swiftc', ['-O', '-parse-as-library', '-o', transcriber(HOME), path.join(ROOT, 'transcribe.swift')], 120000);
@@ -197,6 +199,32 @@ function buildVoice() {
   console.log(`Built ${app}`);
 }
 
+// Like the app above, built only when missing.
+function buildKeys() {
+  const app = keysApp(HOME);
+  if (fs.existsSync(app)) return;
+  const dir = path.join(app, 'Contents', 'MacOS');
+  fs.mkdirSync(dir, { recursive: true });
+  try {
+    run('swiftc', ['-O', '-o', path.join(dir, 'keys'), path.join(ROOT, 'mac-helper.swift')], 120000);
+    const info = path.join(app, 'Contents', 'Info.plist');
+    fs.writeFileSync(info, json({ CFBundleIdentifier: KEYS_ID, CFBundleName: 'Mac Deck Keys', CFBundleExecutable: 'keys', CFBundlePackageType: 'APPL', LSUIElement: true }));
+    run('plutil', ['-convert', 'xml1', info]);
+    run('codesign', ['--force', '--sign', '-', app]);
+  } catch (e) {
+    fs.rmSync(app, { recursive: true, force: true });
+    throw e;
+  }
+  console.log(`Built ${app}`);
+}
+
+function removeKeys() {
+  if (!fs.existsSync(keysApp(HOME))) return;
+  for (const service of ['Accessibility', 'PostEvent']) try { run('tccutil', ['reset', service, KEYS_ID]); } catch { /* never granted */ }
+  fs.rmSync(keysApp(HOME), { recursive: true, force: true });
+  fs.rmSync(path.join(HOME, 'icons'), { recursive: true, force: true });
+}
+
 function removeVoice() {
   fs.rmSync(transcriber(HOME), { force: true });
   if (!fs.existsSync(sendApp(HOME))) return;
@@ -208,6 +236,7 @@ function removeVoice() {
 function install() {
   loadKey(HOME);
   buildVoice();
+  buildKeys();
   installSettings(settingsFile(), HOME);
   console.log(`Added the status line and permission hook to ${settingsFile()}`);
   startAgent(LABEL, [process.execPath, path.join(ROOT, 'server.mjs')], 'server.log');
@@ -232,6 +261,7 @@ function uninstall() {
   fs.rmSync(plistFile(), { force: true });
   wifiOff();
   removeVoice();
+  removeKeys();
   console.log('Server stopped');
   const saved = path.join(HOME, 'phone.json');
   if (!fs.existsSync(saved)) return;
@@ -248,7 +278,8 @@ function uninstall() {
 }
 
 function open() {
-  const url = `http://localhost:${PORT}/pair?k=${loadKey(HOME)}`;
+  const mac = process.argv[3] === 'mac';
+  const url = `http://localhost:${PORT}${mac ? '/mac' : `/pair?k=${loadKey(HOME)}`}`;
   const serial = usbSerial(run('adb', ['devices']));
   // Already open on the phone means its Wi-Fi tunnel is up.
   const hex = PORT.toString(16).toUpperCase().padStart(4, '0');
@@ -257,13 +288,13 @@ function open() {
   phone()('am', 'start', '-a', 'android.intent.action.VIEW', '-d', `'${url}'`,
     '--es', 'com.android.browser.application_id', 'com.claude-deck', // reuse our tab instead of adding one
     'com.android.chrome');
-  console.log('Opened Claude Deck on the phone');
+  console.log(`Opened ${mac ? 'Mac' : 'Claude'} Deck on the phone`);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const action = { install, uninstall, open, wifi }[process.argv[2]];
   if (!action) {
-    console.log('usage: node deck.mjs install | uninstall | open | wifi "<public key>" | wifi off');
+    console.log('usage: node deck.mjs install | uninstall | open [mac] | wifi "<public key>" | wifi off');
     process.exitCode = 1;
   } else {
     action();

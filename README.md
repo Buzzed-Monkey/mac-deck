@@ -79,6 +79,20 @@ The button beside **/** carries the name of the session's model and opens these 
 Model and clear wait until Claude has finished. A half-typed message on the Mac is set aside first (Claude shows
 "draft stashed") and comes back after the next message, or with Ctrl+S.
 
+## Mac Deck
+
+    node deck.mjs open mac    # open it on the phone, then Add to Home screen in Chrome's menu
+
+A separate page at `/mac` with buttons for this Mac: screenshots, sound, music, apps, folders, sites, lock and
+sleep. Its Claude Deck button opens the other page. Edit `mac-deck.json` to change the buttons; no restart needed.
+A button's `run` is one of `app`, `open` (a path or a site), `project` (opens in VS Code), `keys`
+(such as `cmd+shift+4`; the keys allowed are in `mac.mjs`) or `do` (`lock`, `sleep`). `ask` adds a confirmation.
+Everything made in the Mac's Shortcuts app is listed by itself.
+
+The phone can only name a button, never send a command. Buttons that press keys, and the music buttons, use
+`Mac Deck Keys.app`, which must be allowed once under Accessibility. Lock turns the screen off, which locks this
+Mac only if macOS asks for the password immediately.
+
 ## Limits
 
 - Usage limits update only when an interactive Claude Code session replies.

@@ -1,0 +1,18 @@
+{
+  "snip": [
+    { "label": "Snip", "note": "Area, window or video", "icon": "snip", "run": { "app": "Screenshot" } },
+    { "label": "Snip & copy", "note": "Area to clipboard", "icon": "copyarea", "run": { "keys": "ctrl+cmd+shift+4" } }
+  ],
+  "apps": ["Claude", "Visual Studio Code", "Terminal", "Safari", "Mail", "Calendar", "Notes", "Finder"],
+  "buttons": [
+    { "label": "Lock", "icon": "lock", "color": "gray", "run": { "do": "lock" } },
+    { "label": "Sleep", "icon": "moon", "color": "indigo", "run": { "do": "sleep" }, "ask": "The phone loses the Mac until you wake it." },
+    { "label": "Windows", "icon": "windows", "color": "blue", "run": { "app": "Mission Control" } },
+    { "label": "Spotlight", "icon": "search", "color": "gray", "run": { "keys": "cmd+space" } },
+    { "label": "Copy", "icon": "copy", "color": "orange", "run": { "keys": "cmd+c" } },
+    { "label": "Paste", "icon": "paste", "color": "orange", "run": { "keys": "cmd+v" } },
+    { "label": "Downloads", "icon": "download", "color": "blue", "run": { "open": "~/Downloads" } },
+    { "label": "Projects", "icon": "folder", "color": "blue", "run": { "open": "~/Projects" } },
+    { "label": "GitHub", "icon": "globe", "color": "gray", "run": { "open": "https://github.com" } }
+  ]
+}
