@@ -93,6 +93,11 @@ async function getJson(url) {
   return res.json();
 }
 
+async function post(url, body) {
+  const res = await api(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  return res.json();
+}
+
 async function poll() {
   if (polling) {
     again = true;
@@ -154,8 +159,10 @@ const openPending = () => deck.pending.filter((p) => !answered.has(p.id)).sort((
 /* ---------- routing ---------- */
 
 function parseRoute() {
-  const m = /^#\/s\/([A-Za-z0-9_-]{1,80})(?:\/a\/([A-Za-z0-9_-]{1,80}))?$/.exec(location.hash);
-  return m ? { id: m[1], agent: m[2] || null, key: m[1] + '/' + (m[2] || '') } : { id: null, agent: null, key: 'deck' };
+  const m = /^#\/s\/([A-Za-z0-9_-]{1,80})(?:\/a\/([A-Za-z0-9_-]{1,80})|\/(skills|close))?$/.exec(location.hash);
+  if (m) return { id: m[1], agent: m[2] || null, page: m[3] || 'session', key: m[1] + '/' + (m[3] || m[2] || '') };
+  const page = { '#/new': 'new', '#/graph': 'graph' }[location.hash] || 'deck';
+  return { id: null, agent: null, page, key: page };
 }
 
 function render() {
@@ -171,7 +178,7 @@ function render() {
     if (screen && screen.leave) screen.leave();
     clear(view);
     view.classList.remove('typing');
-    screen = route.id ? sessionScreen(route) : deckScreen();
+    screen = SCREENS[route.page](route);
     screen.key = route.key;
   }
   screen.update();
@@ -251,6 +258,12 @@ function fillRow(row, s) {
     meta.firstChild ? meta : null);
 }
 
+function link(href, text) {
+  const a = el('a', 'btn', text);
+  a.href = href;
+  return a;
+}
+
 function deckScreen() {
   const root = el('div', 'deck');
   const meters = el('section', 'meters');
@@ -261,7 +274,8 @@ function deckScreen() {
   const peak = el('span');
   add(meters, five.node, week.node, asof,
     add(el('div', 'scope'), canvas, el('div', 'sweep')),
-    add(el('div', 'scope-cap'), el('span', '', '60 min ago'), peak, el('span', '', 'now')));
+    add(el('div', 'scope-cap'), el('span', '', '60 min ago'), peak, el('span', '', 'now')),
+    add(el('div', 'tools'), link('#/new', 'New session'), link('#/graph', 'Agent graph')));
   const list = el('section', 'rows');
   const empty = el('p', 'empty', 'No Claude sessions. Start one on the Mac and it shows up here.');
   add(root, meters, list);
@@ -321,7 +335,12 @@ function sessionScreen(route) {
   const title = el('h2', 'grow');
   const sub = el('p', 'grow');
   const state = el('span', 'state');
-  add(head, back, add(el('div', 'title'), title, sub), state);
+  const close = route.agent ? null : link('#/s/' + route.id + '/close', 'X');
+  if (close) {
+    close.className = 'close';
+    close.setAttribute('aria-label', 'Close this session');
+  }
+  add(head, back, add(el('div', 'title'), title, sub), state, close);
   const pin = el('section', 'pin');
   const subs = el('div', 'subs');
   const feed = el('div', 'feed');
@@ -386,6 +405,7 @@ function sessionScreen(route) {
         setText(sub, 'It is no longer in Claude\u2019s list.');
         setText(state, '');
         if (mic) mic.node.hidden = true;
+        if (close) close.hidden = true;
         clear(pin);
         return;
       }
@@ -395,6 +415,7 @@ function sessionScreen(route) {
       setText(title, agent ? agent.description || agent.type : s.name);
       setText(sub, agent ? 'agent of ' + s.name : folder(s.cwd) + (s.contextPct === null ? '' : ', context ' + Math.round(s.contextPct) + '%'));
       setText(state, agent ? (agent.running ? 'running' : 'ended') : STATE_WORD[s.state]);
+      if (close) close.hidden = !s.open;
       const stick = !items.size || atEnd;
       drawPin(pin, s);
       if (mic) {
@@ -451,7 +472,9 @@ function micBar(sessionId) {
   const lang = el('button', 'lang');
   const talk = el('button', 'talk', 'Hold to talk');
   const send = el('button', 'send', 'Send');
-  add(node, text, lang, talk, send);
+  const skills = link('#/s/' + sessionId + '/skills', '/');
+  skills.setAttribute('aria-label', 'Use a skill');
+  add(node, add(el('div', 'write'), text, skills), lang, talk, send);
   text.placeholder = 'Type a reply';
   text.setAttribute('aria-label', 'Reply to this session');
   let press = null; // the hold in progress
@@ -543,8 +566,7 @@ function micBar(sessionId) {
     busy = true;
     draw();
     try {
-      const res = await api('/api/send', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sessionId, text: text.value }) });
-      const r = await res.json();
+      const r = await post('/api/send', { sessionId, text: text.value });
       if (r.ok) text.value = '';
       notice(r.error || 'Sent to Claude.');
     } catch (e) {
@@ -559,6 +581,196 @@ function micBar(sessionId) {
   draw();
   return { node, release };
 }
+
+/* ---------- new, close, skills ---------- */
+
+function page(title, backTo) {
+  const back = el('button', 'back', '< back');
+  back.onclick = () => { location.hash = backTo; };
+  const body = el('div', 'page');
+  add(view, add(el('header', 'sess-head'), back, add(el('div', 'title'), el('h2', 'grow', title))), body);
+  return body;
+}
+
+function newScreen() {
+  const body = page('New session', '#/');
+  const list = add(el('div'), el('p', 'empty', 'Loading folders\u2026'));
+  add(body, list);
+  let id = null;
+  let since = 0;
+
+  async function start(cwd) {
+    if (id || since) return;
+    since = Date.now();
+    clear(list);
+    add(list, el('p', 'empty', 'Starting Claude in ' + folder(cwd) + '\u2026'));
+    try {
+      const r = await post('/api/new', { cwd });
+      if (!r.id) throw new Error(r.error);
+      id = r.id;
+      poll();
+    } catch (e) {
+      since = 0;
+      notice('Could not start it. Check the Mac.');
+      load();
+    }
+  }
+
+  async function load() {
+    try {
+      const r = await getJson('/api/folders');
+      clear(list);
+      r.folders.forEach((cwd) => {
+        const b = el('button', 'sub');
+        add(b, add(el('div', 'grow'), el('div', 'grow', folder(cwd)), el('small', 'grow', visibleText(cwd))));
+        b.onclick = () => start(cwd);
+        add(list, b);
+      });
+      if (!r.folders.length) add(list, el('p', 'empty', 'No folders yet. Use Claude in a folder on the Mac once.'));
+    } catch (e) {
+      clear(list);
+      add(list, el('p', 'empty', 'Could not load the folders. Go back and try again.'));
+    }
+  }
+  load();
+
+  return {
+    update() {
+      if (!id) return;
+      if (deck.sessions.some((s) => s.id === id)) location.replace('#/s/' + id);
+      else if (Date.now() - since > 20000) {
+        id = null;
+        clear(list);
+        add(list, el('p', 'empty', 'Claude has not started yet. Look at the Mac\u2019s Terminal.'));
+      }
+    },
+  };
+}
+
+function closeScreen(route) {
+  const session = deck.sessions.find((s) => s.id === route.id);
+  const body = page('Close session', '#/s/' + route.id);
+  const busy = session && (session.state === 'working' || session.state === 'needs_you');
+  const yes = el('button', 'act go', 'Close it');
+  const no = el('button', 'act', 'Keep it');
+  no.onclick = () => { location.hash = '#/s/' + route.id; };
+  yes.onclick = async () => {
+    yes.disabled = no.disabled = true;
+    try {
+      const r = await post('/api/close', { sessionId: route.id });
+      notice(r.error || 'Session closed.');
+      location.hash = '#/';
+    } catch (e) {
+      yes.disabled = no.disabled = false;
+      notice('No answer from the Mac. Try again.');
+    }
+  };
+  add(body, el('p', 'ask-close', 'Close \u201c' + (session ? visibleText(session.name) : 'this session') + '\u201d?'),
+    busy ? el('p', 'warn', 'Claude is still working in it. Closing stops that work.') : null,
+    el('p', 'fine', 'The conversation is kept. To reopen it on the Mac, run: claude --resume'),
+    add(el('div', 'actions'), no, yes));
+  return { update() {} };
+}
+
+// Picking a skill puts it in the reply box, so words can be added before sending.
+function skillScreen(route) {
+  const body = page('Use a skill', '#/s/' + route.id);
+  const search = el('input', 'search');
+  search.type = 'search';
+  search.placeholder = 'Search skills';
+  search.setAttribute('aria-label', 'Search skills');
+  const list = add(el('div'), el('p', 'empty', 'Loading skills\u2026'));
+  add(body, search, list);
+  let all = null;
+
+  function draw() {
+    if (!all) return;
+    const words = search.value.toLowerCase().split(/\s+/);
+    const hits = all.filter((s) => words.every((w) => (s.name + ' ' + s.about).toLowerCase().indexOf(w) >= 0));
+    clear(list);
+    hits.forEach((s) => {
+      const b = add(el('button', 'sub skill'), add(el('div', 'grow'), el('div', 'grow', '/' + visibleText(s.name)), el('small', '', visibleText(s.about))));
+      b.onclick = () => {
+        drafts.set(route.id, ('/' + s.name + ' ' + (drafts.get(route.id) || '').replace(/^\/\S+\s*/, '')));
+        location.hash = '#/s/' + route.id;
+      };
+      add(list, b);
+    });
+    if (!hits.length) add(list, el('p', 'empty', all.length ? 'No skill matches.' : 'No skills known yet. Send this session a message first.'));
+  }
+  search.oninput = draw;
+  getJson('/api/skills/' + route.id).then((r) => {
+    all = r.skills;
+    draw();
+  }, () => {
+    clear(list);
+    add(list, el('p', 'empty', 'Could not load the skills. Go back and try again.'));
+  });
+  return { update() {} };
+}
+
+/* ---------- agent graph ---------- */
+
+function graphScreen() {
+  const body = page('Agent graph', '#/');
+  const box = el('div', 'graph');
+  add(body, box);
+  const svg = (tag) => document.createElementNS('http://www.w3.org/2000/svg', tag);
+  let nodes = [];
+
+  function node(parent, cls, href, name, state, doing) {
+    const a = el(href ? 'a' : 'div', 'node ' + cls);
+    if (href) a.href = href;
+    add(a, add(el('div', 'line'), el('span', 'grow name', name), el('span', 'state', state)), doing ? el('p', 'doing', doing) : null);
+    add(box, a);
+    const n = { a, parent, live: / (working|needs_you)/.test(' ' + cls) };
+    nodes.push(n);
+    return n;
+  }
+
+  // One line per node: down its parent's trunk, then across. Lines to busy agents move.
+  function wires() {
+    const old = box.querySelector('svg');
+    if (old) box.removeChild(old);
+    const root = svg('svg');
+    root.setAttribute('width', box.clientWidth);
+    root.setAttribute('height', box.scrollHeight);
+    root.setAttribute('aria-hidden', 'true');
+    nodes.slice().sort((a, b) => a.live - b.live).forEach((n) => {
+      if (!n.parent) return;
+      const from = n.parent.a;
+      const x = from.offsetLeft + 13;
+      const y = n.a.offsetTop + 18;
+      const path = svg('path');
+      path.setAttribute('d', 'M' + x + ' ' + (from.offsetTop + from.offsetHeight) + 'V' + (y - 10) + 'Q' + x + ' ' + y + ' ' + (x + 10) + ' ' + y + 'H' + n.a.offsetLeft);
+      path.setAttribute('class', 'wire' + (n.a.classList.contains('needs_you') ? ' ask' : n.live ? ' live' : ''));
+      root.appendChild(path);
+    });
+    box.insertBefore(root, box.firstChild);
+  }
+
+  return {
+    redraw: wires,
+    update() {
+      const sessions = deck.sessions.filter((s) => s.open)
+        .sort((a, b) => STATE_ORDER.indexOf(a.state) - STATE_ORDER.indexOf(b.state) || (b.startedAt || 0) - (a.startedAt || 0));
+      const shown = sessions.map((s) => ({ s: [s.id, s.name, s.state, s.cwd, s.doing || s.waitingFor], agents: s.subagents.filter((a) => a.running) }));
+      if (!changed(box, shown)) return;
+      clear(box);
+      nodes = [];
+      const count = shown.reduce((n, x) => n + x.agents.length, 0);
+      const mac = node(null, 'mac', null, 'this mac', sessions.length + (sessions.length === 1 ? ' session, ' : ' sessions, ') + count + (count === 1 ? ' agent' : ' agents'));
+      sessions.forEach((s, i) => {
+        const parent = node(mac, 'session ' + s.state, '#/s/' + s.id, s.name, STATE_WORD[s.state], folder(s.cwd) + ': ' + (shown[i].s[4] || 'nothing yet'));
+        shown[i].agents.forEach((a) => node(parent, 'agent working', '#/s/' + s.id + '/a/' + a.id, a.description || a.type, a.type.split(':').pop(), a.doing || 'starting'));
+      });
+      if (!sessions.length) add(box, el('p', 'empty', 'No open sessions.'));
+      wires();
+    },
+  };
+}
+
+const SCREENS = { deck: deckScreen, session: sessionScreen, new: newScreen, close: closeScreen, skills: skillScreen, graph: graphScreen };
 
 /* ---------- pending ---------- */
 

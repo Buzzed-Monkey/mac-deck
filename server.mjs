@@ -8,6 +8,7 @@ import { execFile, spawn } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as data from './claude-data.mjs';
 import { LOCALES, cleanText, createVoice } from './voice.mjs';
+import { createSessions } from './sessions.mjs';
 import { wifiOn } from './wifi.mjs';
 
 export const PORT = Number(process.env.DECK_PORT) || 4747;
@@ -131,7 +132,7 @@ export function buildDecision(item, { behavior, answers, message }) {
   };
 }
 
-export function createServer({ home = HOME, claudeDir = CLAUDE_DIR, listAgents = claudeAgents, sweepMs = 2000, voice = createVoice({ home }) } = {}) {
+export function createServer({ home = HOME, claudeDir = CLAUDE_DIR, listAgents = claudeAgents, sweepMs = 2000, voice = createVoice({ home }), sessions: control = createSessions({ home }) } = {}) {
   const key = loadKey(home);
   const pending = new Map();
   let agentsAt = 0;
@@ -184,14 +185,19 @@ export function createServer({ home = HOME, claudeDir = CLAUDE_DIR, listAgents =
 
   function buildSession(id, agent, items, status, now) {
     const transcript = data.findTranscript(claudeDir, id);
-    const main = transcript ? data.readTranscript(transcript) : { items: [], times: [] };
+    const main = transcript ? data.readTranscript(transcript) : { items: [], times: [], skills: new Map() };
     const subagents = data.readSubagents(transcript, Boolean(agent.pid), now);
     let times = main.times;
+    const lastDone = (list) => [...list].reverse().find((i) => i.who === 'tool' || i.who === 'claude' || i.who === 'error');
     for (const sub of subagents) {
-      if (now - sub.mtime < 3600000) times = times.concat(data.readTranscript(sub.file).times);
+      if (now - sub.mtime >= 3600000) continue;
+      const own = data.readTranscript(sub.file);
+      times = times.concat(own.times);
+      const did = sub.running && lastDone(own.items);
+      sub.doing = did ? data.oneLine(did.text) : '';
     }
     const state = data.deriveState(agent, items.length > 0);
-    const last = [...main.items].reverse().find((i) => i.who === 'tool' || i.who === 'claude' || i.who === 'error');
+    const last = lastDone(main.items);
     const cwd = String(agent.cwd || (items[0] && items[0].cwd) || '');
     const context = status && status.context_window && status.context_window.used_percentage;
     return {
@@ -200,6 +206,7 @@ export function createServer({ home = HOME, claudeDir = CLAUDE_DIR, listAgents =
       cwd,
       kind: String(agent.kind || 'interactive'),
       state,
+      open: Boolean(agent.pid),
       waitingFor: agent.waitingFor ? String(agent.waitingFor) : null,
       doing: items[0] ? pendingSummary(items[0]) : last ? data.oneLine(last.text) : '',
       contextPct: Number.isFinite(context) ? context : null,
@@ -278,6 +285,35 @@ export function createServer({ home = HOME, claudeDir = CLAUDE_DIR, listAgents =
     return reply(res, 200, await voice.send(sessionId, agent.pid, text));
   }
 
+  async function start(req, res) {
+    const body = await phonePost(req, res);
+    if (!body) return;
+    const id = await control.start(body.cwd);
+    return id ? reply(res, 200, { id }) : reply(res, 400, { error: 'unknown folder' });
+  }
+
+  async function close(req, res) {
+    const body = await phonePost(req, res);
+    if (!body) return;
+    const agent = (await listAgents()).find((a) => a && a.sessionId === body.sessionId); // fresh: a pid can be reused
+    if (!agent) return reply(res, 404, { error: 'no such session' });
+    const result = await control.close(agent);
+    agentsAt = 0;
+    return reply(res, 200, result);
+  }
+
+  async function skills(res, id) {
+    const of = (sessionId) => {
+      const file = data.findTranscript(claudeDir, String(sessionId));
+      return file ? data.readTranscript(file).skills : new Map();
+    };
+    let list = of(id);
+    // A new session lists its skills with its first message. Until then, show the longest list of the others.
+    if (!list.size) for (const a of await agents()) if (a && of(a.sessionId).size > list.size) list = of(a.sessionId);
+    return reply(res, 200, { skills: [...list].map(([name, about]) => ({ name, about, uses: control.skillUses(name) }))
+      .sort((a, b) => b.uses - a.uses || a.name.localeCompare(b.name)) });
+  }
+
   async function answer(req, res) {
     const body = await phonePost(req, res);
     if (!body) return;
@@ -321,6 +357,11 @@ export function createServer({ home = HOME, claudeDir = CLAUDE_DIR, listAgents =
     if (req.method === 'POST' && p === '/api/answer') return answer(req, res);
     if (req.method === 'POST' && p === '/api/voice') return transcribe(req, res, url.searchParams.get('lang'));
     if (req.method === 'POST' && p === '/api/send') return send(req, res);
+    if (req.method === 'POST' && p === '/api/new') return start(req, res);
+    if (req.method === 'POST' && p === '/api/close') return close(req, res);
+    if (req.method === 'GET' && p === '/api/folders') return reply(res, 200, { folders: control.folders() });
+    const k = req.method === 'GET' && /^\/api\/skills\/([A-Za-z0-9_-]{1,80})$/.exec(p);
+    if (k) return skills(res, k[1]);
     if (req.method === 'GET' && p === '/api/deck') return reply(res, 200, await deck());
     const m = req.method === 'GET' && /^\/api\/session\/([A-Za-z0-9_-]{1,80})$/.exec(p);
     if (m) {

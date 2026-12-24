@@ -34,12 +34,31 @@ function blockText(content) {
   return content.map((b) => (b && typeof b.text === 'string' ? b.text : '')).join('\n');
 }
 
-export function parseTranscript(text) {
+// A skill or command that was run, back as it was typed.
+function typedCommand(text) {
+  const tag = (name) => (new RegExp(`<command-${name}>([\\s\\S]*?)</command-${name}>`).exec(text) || ['', ''])[1].trim();
+  return `${tag('name')} ${tag('args')}`.trim();
+}
+
+// Claude lists a session's skills at the start and after a compaction (isInitial), then only new ones.
+function addSkills(known, { isInitial, names, content }) {
+  const skills = new Map(isInitial ? [] : known);
+  const lines = String(content || '').split('\n');
+  for (const name of Array.isArray(names) ? names : []) {
+    const about = lines.find((l) => l.startsWith(`- ${name}: `));
+    skills.set(String(name), about ? oneLine(about.slice(String(name).length + 4)) : '');
+  }
+  return skills;
+}
+
+export function parseTranscript(text, known = new Map()) {
   const items = [];
   const times = [];
+  let skills = known;
   for (const line of text.split('\n')) {
     let o;
     try { o = JSON.parse(line); } catch { continue; }
+    if (o && o.attachment && o.attachment.type === 'skill_listing') skills = addSkills(skills, o.attachment);
     if (!o || (o.type !== 'user' && o.type !== 'assistant') || !o.message) continue;
     const t = Date.parse(o.timestamp) || 0;
     if (t) times.push(t);
@@ -52,9 +71,11 @@ export function parseTranscript(text) {
       let who;
       let body;
       if (b.type === 'text' && typeof b.text === 'string') {
-        if (o.type === 'user' && SKIP_USER.test(b.text)) return;
+        const marked = o.type === 'user' && SKIP_USER.test(b.text);
+        const command = marked && typedCommand(b.text);
+        if (marked && !command) return;
         who = o.type === 'user' ? 'you' : 'claude';
-        body = b.text.trim();
+        body = command || b.text.trim();
       } else if (b.type === 'tool_use') {
         who = 'tool';
         body = toolSummary(String(b.name), b.input);
@@ -65,7 +86,7 @@ export function parseTranscript(text) {
       if (body) items.push({ key: `${o.uuid || t}:${n}`, t, who, text: clip(body, who === 'error' ? 600 : 4000) });
     });
   }
-  return { items: items.slice(-FEED_MAX), times };
+  return { items: items.slice(-FEED_MAX), times, skills };
 }
 
 // True once the newest call matching this tool and input, made around `since`, has its result.
@@ -99,7 +120,7 @@ export function readTail(file, size = fs.statSync(file).size) {
 }
 
 const cache = new Map();
-const EMPTY = { items: [], times: [] };
+const EMPTY = { items: [], times: [], skills: new Map() };
 
 // Follows a transcript as it grows. Single lines can be megabytes (images), so a small tail is not enough.
 // shortcut: the first read starts at most 32 MB from the end; raise it if huge sessions look cut off.
@@ -120,10 +141,11 @@ export function readTranscript(file, firstRead = 32 * TAIL_BYTES) {
       const stop = read.lastIndexOf(10) + 1;
       if (stop) {
         const start = c.skip ? read.indexOf(10) + 1 : 0;
-        const more = parseTranscript(read.toString('utf8', start, stop));
+        const more = parseTranscript(read.toString('utf8', start, stop), c.data.skills);
         c.data = {
           items: c.data.items.concat(more.items).slice(-FEED_MAX),
           times: c.data.times.concat(more.times).slice(-20000),
+          skills: more.skills,
         };
         c.end += stop;
         c.skip = false;

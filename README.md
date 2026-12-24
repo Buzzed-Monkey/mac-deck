@@ -48,6 +48,16 @@ which can stay in the background, and needs permission to control Terminal. To c
 are not supported. One recording lasts two minutes at most. Claude sees messages over about 800
 characters as pasted text.
 
+## Sessions, skills and the agent graph
+
+- **New session** lists the folders you already trust in Claude. Picking one opens a Terminal window on the
+  Mac with Claude in it. Other folders are left out, because Claude would open on a trust question the phone
+  cannot show.
+- **X** in a session closes it after a confirmation. The conversation is kept: `claude --resume`.
+- **/** next to the reply box lists that session's skills, most used first. Picking one puts it in the box.
+  Skills that only you can start, and built-in commands, are not listed, but can be typed.
+- **Agent graph** shows the open sessions, their running agents and what each is doing.
+
 ## Limits
 
 - Usage limits update only when an interactive Claude Code session replies.

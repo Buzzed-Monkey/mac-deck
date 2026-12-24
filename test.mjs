@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import * as data from './claude-data.mjs';
 import { createServer, usbSerial } from './server.mjs';
 import { createVoice } from './voice.mjs';
+import { createSessions } from './sessions.mjs';
 import { authorizedKey, writeWifi, wifiOn } from './wifi.mjs';
 import { installSettings, uninstallSettings } from './deck.mjs';
 
@@ -38,7 +39,7 @@ test('transcript parser skips unknown, meta, command and cut lines', () => {
     '{"type":"assistant","message":{"content":"cu',
   ].join('\n');
   assert.deepEqual(data.parseTranscript(text).items.map((i) => [i.who, i.text]),
-    [['you', 'hello'], ['claude', 'hi'], ['tool', 'Bash: ls -l'], ['error', 'boom']]);
+    [['you', '/x'], ['you', 'hello'], ['claude', 'hi'], ['tool', 'Bash: ls -l'], ['error', 'boom']]);
 });
 
 test('transcript is followed as it grows, across huge and half-written lines', () => {
@@ -107,12 +108,12 @@ test('usb device selection ignores network and unauthorized entries', () => {
   assert.equal(usbSerial('List of devices attached\n'), null);
 });
 
-async function start(agent = {}, voiceFor = () => undefined) {
+async function start(agent = {}, voiceFor = () => undefined, sessionsFor = () => undefined) {
   const home = tmp();
   const claudeDir = tmp();
   fs.mkdirSync(path.join(claudeDir, 'projects', 'p'), { recursive: true });
   const server = createServer({ home, claudeDir, listAgents: async () => [
-    { sessionId: 's1', cwd: '/x/proj', pid: 1, status: 'waiting', kind: 'interactive', ...agent }], sweepMs: 30, voice: voiceFor(home) });
+    { sessionId: 's1', cwd: '/x/proj', pid: 1, status: 'waiting', kind: 'interactive', ...agent }], sweepMs: 30, voice: voiceFor(home), sessions: sessionsFor(home) });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const port = server.address().port;
   const key = fs.readFileSync(path.join(home, 'key'), 'utf8');
@@ -298,6 +299,64 @@ test('dictation: text goes to the tab only when Claude is there and not asking',
   assert.match((await post('x')).body.error, /asked/, 'a prompt opening meanwhile cancels the message');
   assert.match((await post('x')).body.error, /Answer/);
   assert.equal(sent.length, 1);
+});
+
+test('sessions start only in trusted folders, and a folder name cannot run a command', async (t) => {
+  const root = tmp();
+  const odd = path.join(root, "it's $(touch pwned)");
+  const untrusted = path.join(tmp(), 'no');
+  for (const dir of [odd, untrusted]) fs.mkdirSync(dir);
+  const claudeJson = path.join(root, 'claude.json');
+  fs.writeFileSync(claudeJson, line({ projects: { [root]: { hasTrustDialogAccepted: true }, [odd]: {}, [untrusted]: {}, [`${root}/gone`]: {} } }));
+  const opened = [];
+  const s = await start({}, undefined, (home) => createSessions({ home, claudeJson, open: async (file) => {
+    // Run the real script with a stand-in for claude.
+    const bin = path.join(root, 'claude');
+    fs.writeFileSync(bin, '#!/bin/sh\npwd; echo "$@"\n', { mode: 0o755 });
+    opened.push(execFileSync(file, { env: { PATH: `${root}:/usr/bin:/bin` }, encoding: 'utf8' }).trim().split('\n'), fs.existsSync(file));
+  } }));
+  t.after(s.stop);
+  const post = (body, headers = {}) => s.call('POST', '/api/new', {
+    headers: { ...s.cookie, origin: s.origin, 'content-type': 'application/json', ...headers }, body: line(body) });
+  assert.deepEqual((await s.call('GET', '/api/folders', { headers: s.cookie })).body.folders, [root, odd]);
+  for (const cwd of [untrusted, `${root}/gone`, '/', '../x', undefined]) assert.equal((await post({ cwd })).status, 400);
+  assert.equal((await post({ cwd: odd }, { origin: 'http://evil' })).status, 403);
+  assert.equal((await post({ cwd: odd }, { cookie: '' })).status, 401);
+  assert.deepEqual(opened, []);
+  const { id } = (await post({ cwd: odd })).body;
+  assert.deepEqual(opened, [[odd, `--session-id ${id}`], false]);
+  assert.deepEqual(fs.readdirSync(odd), []);
+});
+
+test('close ends the session it names and nothing else', async (t) => {
+  const child = execFile('sleep', ['60']);
+  const gone = new Promise((r) => child.on('exit', (code, signal) => r(signal)));
+  const stopped = [];
+  const agent = { pid: child.pid };
+  const s = await start(agent, undefined, (home) => createSessions({ home, stop: async (id) => stopped.push(id) }));
+  t.after(s.stop);
+  const post = (sessionId, headers = {}) => s.call('POST', '/api/close', {
+    headers: { ...s.cookie, origin: s.origin, 'content-type': 'application/json', ...headers }, body: line({ sessionId }) });
+  assert.equal((await post('nope')).status, 404);
+  assert.equal((await post('s1', { origin: 'http://evil' })).status, 403);
+  assert.equal(child.exitCode, null);
+  assert.deepEqual((await post('s1')).body, { ok: true });
+  assert.equal(await gone, 'SIGTERM');
+  const b = await start({ kind: 'background', id: 'ab12' }, undefined, (home) => createSessions({ home, stop: async (id) => stopped.push(id) }));
+  t.after(b.stop);
+  await b.call('POST', '/api/close', { headers: { ...b.cookie, origin: b.origin, 'content-type': 'application/json' }, body: line({ sessionId: 's1' }) });
+  assert.deepEqual(stopped, ['ab12']);
+});
+
+test('skills follow the transcript: a full list replaces, a later one adds', () => {
+  const list = (names, isInitial) => line({ type: 'attachment', attachment: { type: 'skill_listing', isInitial, names, content: names.map((n) => `- ${n}: about ${n}`).join('\n') } });
+  const names = (text, known) => [...data.parseTranscript(text, known).skills];
+  const first = data.parseTranscript([list(['old'], true), list(['a:b'], true), list(['c'], false)].join('\n')).skills;
+  assert.deepEqual([...first], [['a:b', 'about a:b'], ['c', 'about c']]);
+  assert.deepEqual(names('', first), [...first]);
+  assert.deepEqual(names(list(['z'], true), first), [['z', 'about z']]);
+  const typed = '<command-message>a:b</command-message>\n<command-name>/a:b</command-name>\n<command-args>do it</command-args>';
+  assert.equal(data.parseTranscript(line({ type: 'user', message: { content: typed } })).items[0].text, '/a:b do it');
 });
 
 test('hook stays silent when the server is down or drops it', async (t) => {

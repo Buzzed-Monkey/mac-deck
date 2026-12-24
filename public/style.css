@@ -177,7 +177,9 @@ main.lost { opacity: .45; }
 .mic { display: flex; flex-wrap: wrap; flex: 0 0 auto; padding: 8px 12px; border-top: 2px solid var(--faint); }
 .mic[hidden] { display: none; }
 .mic button { min-height: 60px; border: 2px solid var(--ph); color: var(--ph); font-size: 24px; -webkit-user-select: none; user-select: none; touch-action: none; }
-.mic textarea { flex: 0 0 100%; box-sizing: border-box; margin-bottom: 8px; padding: 8px; border: 2px solid var(--faint); background: var(--bg); color: var(--ph); font: 16px/1.4 monospace; resize: none; }
+.write { display: flex; flex: 0 0 100%; margin-bottom: 8px; }
+.write .btn { flex: 0 0 52px; margin-left: 8px; font-size: 30px; }
+.mic textarea { flex: 1 1 0; min-width: 0; padding: 8px; border: 2px solid var(--faint); background: var(--bg); color: var(--ph); font: 16px/1.4 monospace; resize: none; }
 .mic .lang { flex: 0 0 60px; margin-right: 10px; }
 .mic .talk { flex: 1; }
 .mic .send { flex: 0 0 96px; margin-left: 10px; }
@@ -189,3 +191,34 @@ main.lost { opacity: .45; }
 #full { padding-right: 0; }
 /* room for the last message above the keyboard */
 .typing .subs { display: none; }
+
+.tools { display: flex; margin: 8px 0 4px; }
+.btn { flex: 1; display: flex; align-items: center; justify-content: center; min-height: 48px; border: 2px solid var(--ph); font-size: 22px; }
+.tools .btn + .btn { margin-left: 10px; }
+.close { flex: 0 0 48px; display: flex; align-items: center; justify-content: center; min-height: 48px; border-left: 2px solid var(--faint); font-size: 22px; }
+.page { flex: 1 1 0; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; }
+.page .sub { font-size: 21px; }
+.skill small { white-space: normal; font: 12px/1.4 var(--mono); }
+.search { display: block; width: 100%; min-height: 52px; padding: 8px 12px; border: 0; border-bottom: 2px solid var(--ph); border-radius: 0; background: var(--bg); color: var(--ph); font: 16px/1.4 var(--mono); -webkit-appearance: none; }
+.ask-close { padding: 20px 14px 8px; font-size: 25px; word-break: break-word; }
+.warn { padding: 4px 14px; color: var(--amber); font-size: 20px; }
+.fine { padding: 4px 14px 18px; color: var(--dim); font-size: 18px; }
+.page > .actions { padding: 0 14px; }
+
+/* agent graph: the wires are drawn under the nodes */
+.graph { position: relative; padding: 12px; }
+.graph svg { position: absolute; top: 0; left: 0; pointer-events: none; }
+.wire { fill: none; stroke: var(--faint); stroke-width: 2; }
+.wire.live { stroke: var(--ph); stroke-dasharray: 5 5; animation: flow .8s steps(5) infinite; }
+.wire.ask { stroke: var(--amber); }
+@keyframes flow { to { stroke-dashoffset: -10; } }
+.node { position: relative; display: block; margin-bottom: 10px; padding: 5px 10px; border: 2px solid var(--faint); background: var(--bg); }
+.node.session { margin-left: 26px; }
+.node.agent { margin-left: 52px; border-style: dashed; }
+.node .name { font-size: 21px; }
+.node .state { color: var(--dim); white-space: nowrap; }
+.node .doing { max-height: 36px; overflow: hidden; font: 12px/1.5 var(--mono); color: var(--dim); word-break: break-word; }
+.node.mac, .node.working { border-color: var(--ph); }
+.node.working .doing { color: var(--ph); }
+.node.needs_you, .node.needs_you .state, .node.needs_you .doing { border-color: var(--amber); color: var(--amber); }
+@media (prefers-reduced-motion: reduce) { .wire.live { animation: none; } }
