@@ -5,8 +5,8 @@
 const view = document.getElementById('view');
 const POLL_MS = 2000;
 const GUARD_MS = 600;
-const STATE_WORD = { needs_you: 'needs you', working: 'working', idle: 'idle', done: 'done', failed: 'failed', stopped: 'stopped' };
-const STATE_ORDER = ['needs_you', 'working', 'idle', 'failed', 'done', 'stopped'];
+const STATE_WORD = { needs_you: 'needs you', working: 'working', finished: 'finished', idle: 'idle', done: 'done', failed: 'failed', stopped: 'stopped' };
+const STATE_ORDER = ['needs_you', 'finished', 'working', 'idle', 'failed', 'done', 'stopped'];
 // Characters that are invisible or reorder text would let a command read differently from what runs.
 const UNSAFE = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g;
 
@@ -360,7 +360,7 @@ function sessionScreen(route) {
       const link = el('a', 'sub' + (a.running ? '' : ' ended'));
       link.href = '#/s/' + route.id + '/a/' + a.id;
       add(link, add(el('div', 'grow'), el('div', 'grow', a.description || a.type), el('small', '', [a.type, a.model].filter(Boolean).join(', '))),
-        el('span', 'state', a.running ? 'running' : 'ended'));
+        el('span', 'state' + (a.running ? ' working' : ''), a.running ? 'running' : 'ended'));
       add(subs, link);
     });
     if (ended.length) {

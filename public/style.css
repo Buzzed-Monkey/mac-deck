@@ -12,6 +12,7 @@
   --faint: #1d3a31;
   --amber: #ffb000;
   --red: #ff5a47;
+  --blue: #5cb8ff;
   --mono: "Droid Sans Mono", Menlo, monospace;
 }
 * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -44,6 +45,16 @@ main { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; }
 main.lost { opacity: .45; }
 .empty { padding: 32px 20px; text-align: center; color: var(--dim); font-size: 20px; }
 
+/* one colour per status */
+.needs_you { --state: var(--amber); }
+.working { --state: #4dff7c; }
+.finished { --state: var(--blue); }
+.idle { --state: var(--dim); }
+.failed { --state: var(--red); }
+.done { --state: #b99aff; }
+.stopped { --state: #8b9390; }
+.state { color: var(--state); }
+
 /* deck */
 .deck { flex: 1 1 0; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; }
 .meters { padding: 8px 12px 6px; border-bottom: 2px solid var(--faint); }
@@ -71,7 +82,7 @@ main.lost { opacity: .45; }
 @keyframes sweep { from { transform: translateX(0); } to { transform: translateX(105%); } }
 .scope-cap { display: flex; justify-content: space-between; color: var(--dim); font-size: 15px; }
 
-.row { display: block; padding: 8px 12px 8px 9px; border-left: 3px solid transparent; border-bottom: 1px dashed var(--faint); }
+.row { display: block; padding: 8px 12px 8px 9px; border-left: 3px solid var(--state); border-bottom: 1px dashed var(--faint); }
 .line { display: flex; align-items: baseline; }
 .grow { flex: 1 1 0; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .row .name { font-size: 23px; }
@@ -83,11 +94,12 @@ main.lost { opacity: .45; }
 .meta .mini i { flex: 1; margin-right: 1px; background: var(--faint); }
 .meta .mini i.on { background: var(--dim); }
 .meta .agents { margin-left: auto; }
-.row.needs_you { border-left-color: var(--amber); background: rgba(255, 176, 0, .08); }
-.row.needs_you, .needs_you .state, .row.needs_you .doing, .row.needs_you .doing b { color: var(--amber); }
+.row.needs_you { background: rgba(255, 176, 0, .08); }
+.row.finished { background: rgba(92, 184, 255, .08); }
+.row.finished .name { color: var(--blue); }
+.row.needs_you, .row.needs_you .doing, .row.needs_you .doing b { color: var(--amber); }
 .row.working .state::after { content: "\2588"; margin-left: 4px; animation: blink 1.1s steps(1) infinite; }
-.row.idle .state, .row.done, .row.stopped, .row.failed .name, .row.done .doing b, .row.stopped .doing b { color: var(--dim); }
-.failed .state { color: var(--red); }
+.row.done, .row.stopped, .row.failed .name, .row.done .doing b, .row.stopped .doing b { color: var(--dim); }
 @keyframes blink { 50% { opacity: 0; } }
 
 /* session */
@@ -97,7 +109,6 @@ main.lost { opacity: .45; }
 .title h2 { font-size: 23px; }
 .title p { color: var(--dim); font-size: 16px; }
 .sess-head .state { padding-right: 12px; }
-.sess-head.needs_you .state { color: var(--amber); }
 .sess-body { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; }
 .pin { display: flex; flex-direction: column; flex: 0 1 auto; min-height: 0; max-height: 70vh; }
 .pin:empty { display: none; }
@@ -225,10 +236,12 @@ main.lost { opacity: .45; }
 .node.session { margin-left: 26px; }
 .node.agent { margin-left: 52px; border-style: dashed; }
 .node .name { font-size: 21px; }
-.node .state { color: var(--dim); white-space: nowrap; }
+.node .state { white-space: nowrap; }
+.node.mac .state { color: var(--dim); }
 .node .doing { max-height: 36px; overflow: hidden; font: 12px/1.5 var(--mono); color: var(--dim); word-break: break-word; }
 .node .doing b { margin-right: 8px; font-weight: normal; color: var(--ph); }
-.node.mac, .node.working { border-color: var(--ph); }
+.node.mac { border-color: var(--ph); }
+.node.working, .node.finished { border-color: var(--state); }
 .node.working .doing { color: var(--ph); }
-.node.needs_you, .node.needs_you .state, .node.needs_you .doing { border-color: var(--amber); color: var(--amber); }
+.node.needs_you, .node.needs_you .doing { border-color: var(--amber); color: var(--amber); }
 @media (prefers-reduced-motion: reduce) { .wire.live { animation: none; } }

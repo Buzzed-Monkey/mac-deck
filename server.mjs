@@ -67,6 +67,17 @@ function claudeAgents() {
   });
 }
 
+// When a session's Terminal tab last got input. Claude asks Terminal to report focus, so a click on the window counts.
+const ttys = new Map();
+async function terminalInput(pid) {
+  if (!ttys.has(pid)) {
+    ttys.set(pid, await new Promise((resolve) => {
+      execFile('ps', ['-o', 'tty=', '-p', String(pid)], { timeout: 8000 }, (err, out) => resolve(err ? '' : out.trim()));
+    }));
+  }
+  try { return fs.statSync(`/dev/${ttys.get(pid)}`).atimeMs; } catch { return 0; }
+}
+
 function pendingSummary(item) {
   if (item.kind === 'plan') return 'Plan ready for review';
   const first = item.kind === 'question' && Array.isArray(item.input.questions) && item.input.questions[0];
@@ -134,10 +145,11 @@ export function buildDecision(item, { behavior, answers, message }) {
   };
 }
 
-export function createServer({ home = HOME, claudeDir = CLAUDE_DIR, listAgents = claudeAgents, sweepMs = 2000, voice = createVoice({ home }), sessions: control = createSessions({ home }) } = {}) {
+export function createServer({ home = HOME, claudeDir = CLAUDE_DIR, listAgents = claudeAgents, lastInput = terminalInput, sweepMs = 2000, voice = createVoice({ home }), sessions: control = createSessions({ home }) } = {}) {
   const key = loadKey(home);
   const pending = new Map();
   const models = new Map(); // pid -> last known model: a chat that was just cleared does not name one yet
+  const seen = new Map(); // session id -> when the phone last showed it
   let agentsAt = 0;
   let agentsNow = Promise.resolve([]);
 
@@ -186,7 +198,13 @@ export function createServer({ home = HOME, claudeDir = CLAUDE_DIR, listAgents =
 
   const publicPending = () => [...pending.values()].map(({ res, cwd, misses, agentId, ...item }) => item);
 
-  function buildSession(id, agent, items, status, now) {
+  // Finished and not looked at since. The key that stopped Claude comes just before the end, so allow for that.
+  async function unseen(id, agent) {
+    const end = Number.isInteger(agent.pid) && data.finishedAt(claudeDir, agent.pid);
+    return Boolean(end) && Math.max(seen.get(id) || 0, await lastInput(agent.pid)) < end - 1500;
+  }
+
+  function buildSession(id, agent, items, status, now, fresh) {
     const transcript = data.findTranscript(claudeDir, id);
     const main = transcript ? data.readTranscript(transcript) : { items: [], times: [] };
     const subagents = data.readSubagents(transcript, Boolean(agent.pid), now);
@@ -202,7 +220,8 @@ export function createServer({ home = HOME, claudeDir = CLAUDE_DIR, listAgents =
     }
     const model = data.modelName((status && status.model) || main.model) || models.get(agent.pid) || ''; // the status line knows a switch before the next reply
     if (agent.pid) models.set(agent.pid, model);
-    const state = data.deriveState(agent, items.length > 0);
+    const derived = data.deriveState(agent, items.length > 0);
+    const state = derived === 'idle' && fresh ? 'finished' : derived;
     const last = lastDone(main.items);
     const cwd = String(agent.cwd || (items[0] && items[0].cwd) || '');
     const context = status && status.context_window && status.context_window.used_percentage;
@@ -234,8 +253,10 @@ export function createServer({ home = HOME, claudeDir = CLAUDE_DIR, listAgents =
     }
     // A prompt can come from a session the list does not show; it still has to be answerable.
     for (const item of pending.values()) if (!byId.has(item.sessionId)) byId.set(item.sessionId, { pid: true });
-    const sessions = [...byId].map(([id, agent]) =>
-      buildSession(id, agent, [...pending.values()].filter((p) => p.sessionId === id), statuses.get(id), now));
+    const sessions = await Promise.all([...byId].map(async ([id, agent]) => {
+      const fresh = await unseen(id, agent);
+      return buildSession(id, agent, [...pending.values()].filter((p) => p.sessionId === id), statuses.get(id), now, fresh);
+    }));
     return { limits: data.selectLimits([...statuses.values()], now), sessions, pending: publicPending(), now, tz: new Date(now).getTimezoneOffset() };
   }
 
@@ -408,6 +429,7 @@ export function createServer({ home = HOME, claudeDir = CLAUDE_DIR, listAgents =
     if (m) {
       const agentId = url.searchParams.get('agent');
       if (agentId !== null && !data.ID_RE.test(agentId)) return reply(res, 400, { error: 'bad agent id' });
+      if (agentId === null) seen.set(m[1], Date.now());
       const session = (await deck()).sessions.find((s) => s.id === m[1]);
       const feed = session && feedFor(session, agentId);
       if (!feed) return reply(res, 404, { error: 'no such session' });

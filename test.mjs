@@ -109,12 +109,12 @@ test('usb device selection ignores network and unauthorized entries', () => {
   assert.equal(usbSerial('List of devices attached\n'), null);
 });
 
-async function start(agent = {}, voiceFor = () => undefined, sessionsFor = () => undefined) {
+async function start(agent = {}, voiceFor = () => undefined, sessionsFor = () => undefined, lastInput = async () => 0) {
   const home = tmp();
   const claudeDir = tmp();
   fs.mkdirSync(path.join(claudeDir, 'projects', 'p'), { recursive: true });
   const server = createServer({ home, claudeDir, listAgents: async () => [
-    { sessionId: 's1', cwd: '/x/proj', pid: 1, status: 'waiting', kind: 'interactive', ...agent }], sweepMs: 30, voice: voiceFor(home), sessions: sessionsFor(home) });
+    { sessionId: 's1', cwd: '/x/proj', pid: 1, status: 'waiting', kind: 'interactive', ...agent }], lastInput, sweepMs: 30, voice: voiceFor(home), sessions: sessionsFor(home) });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const port = server.address().port;
   const key = fs.readFileSync(path.join(home, 'key'), 'utf8');
@@ -507,4 +507,33 @@ test('model names: from the transcript, readable, and not lost between reads', (
   const says = (model) => line({ type: 'assistant', message: { model, content: [] } });
   assert.equal(data.parseTranscript(`${says('claude-opus-5-6')}\n${says('<synthetic>')}`).model, 'claude-opus-5-6');
   assert.equal(data.parseTranscript('', new Map(), 'claude-opus-5-6').model, 'claude-opus-5-6');
+});
+
+test('a session is finished until it is looked at on the Mac or the phone', async (t) => {
+  let input = 0;
+  const agent = { status: 'idle', pid: 7 };
+  const s = await start(agent, undefined, undefined, async () => input);
+  t.after(s.stop);
+  const state = async () => (await s.deck()).sessions[0].state;
+  const file = (o) => {
+    fs.mkdirSync(path.join(s.claudeDir, 'sessions'), { recursive: true });
+    fs.writeFileSync(path.join(s.claudeDir, 'sessions', '7.json'), line(o));
+  };
+  assert.equal(await state(), 'idle');
+  const end = Date.now() - 5000;
+  file({ status: 'idle', statusUpdatedAt: end });
+  assert.equal(await state(), 'idle', 'nothing asked yet');
+  file({ status: 'idle', statusUpdatedAt: end, promptedAt: end - 9000 });
+  input = end - 9000; // typing the question
+  assert.equal(await state(), 'finished');
+  input = end - 100;
+  assert.equal(await state(), 'idle', 'stopped with a key on the Mac');
+  input = end + 1000;
+  assert.equal(await state(), 'idle', 'window clicked on the Mac');
+  input = 0;
+  assert.equal(await state(), 'finished');
+  assert.equal((await s.call('GET', '/api/session/s1', { headers: s.cookie })).body.session.state, 'idle', 'opened on the phone');
+  assert.equal(await state(), 'idle');
+  file({ status: 'idle', statusUpdatedAt: Date.now() + 5000, promptedAt: end });
+  assert.equal(await state(), 'finished', 'the next answer counts again');
 });

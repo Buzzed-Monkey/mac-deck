@@ -58,6 +58,12 @@ characters as pasted text.
   Skills that only you can start, and built-in commands, are not listed, but can be typed.
 - **Agent graph** shows the open sessions, their running agents, what each is doing and on which model.
 
+## Status colours
+
+amber **needs you**, blue **finished**, green **working**, grey-green **idle**, red **failed**, violet **done**
+and grey **stopped** (background sessions). A session is finished when Claude's answer is ready and you have not
+looked yet. Opening it on the phone, or clicking its Terminal window on the Mac, makes it idle.
+
 ## Model, mode and clear
 
 The button beside **/** carries the name of the session's model and opens these three:

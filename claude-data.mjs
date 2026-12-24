@@ -226,6 +226,16 @@ export function activityCounts(times, now) {
   return counts;
 }
 
+// When the session's last answer ended; 0 while it works or before its first message.
+export function finishedAt(claudeDir, pid) {
+  try {
+    const s = JSON.parse(fs.readFileSync(path.join(claudeDir, 'sessions', `${pid}.json`), 'utf8'));
+    return s.status === 'idle' && s.promptedAt ? Number(s.statusUpdatedAt) || 0 : 0;
+  } catch {
+    return 0;
+  }
+}
+
 export function deriveState(agent, hasPending) {
   const a = agent || {};
   if (hasPending || a.status === 'waiting' || a.state === 'blocked') return 'needs_you';
