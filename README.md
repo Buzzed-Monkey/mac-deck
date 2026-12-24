@@ -37,11 +37,16 @@ With ConnectBot closed and the cable in, `deck.mjs open` sets up USB by hand.
 
 ## Dictation
 
-Open a session on the phone and hold **Hold to talk**: the Mac brings that Terminal tab to the front and
-holds Space there, which is Claude Code's own push-to-talk (`/voice hold`), using the Mac's mic. Release,
-then tap **Send**. `Claude Deck Mic.app` in `~/.claude-deck` presses the keys and needs Accessibility and
-Terminal automation permission. To change it, edit `mic-helper.js`, delete the app, run install again and
-grant the permission again. Sessions outside the Terminal app are not supported.
+Open a session on the phone, hold **Hold to talk** and speak into the phone. On release the words appear
+in a box where you can fix them or hold again to add more. **Send** submits them to that session. The
+**EN**/**FR** button sets the language you speak.
+
+The recording goes to this Mac only, where macOS turns it into text offline (macOS 26 or later) and the
+file is deleted. `Claude Deck Send.app` in `~/.claude-deck` puts the text in the session's Terminal tab,
+which can stay in the background, and needs permission to control Terminal. To change it, edit
+`send-helper.js`, delete the app, run install again and allow it again. Sessions outside the Terminal app
+are not supported. One recording lasts two minutes at most. Claude sees messages over about 800
+characters as pasted text.
 
 ## Limits
 

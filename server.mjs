@@ -7,7 +7,7 @@ import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as data from './claude-data.mjs';
-import { createMic } from './mic.mjs';
+import { LOCALES, cleanText, createVoice } from './voice.mjs';
 import { wifiOn } from './wifi.mjs';
 
 export const PORT = Number(process.env.DECK_PORT) || 4747;
@@ -75,7 +75,13 @@ function reply(res, status, body) {
   res.end(JSON.stringify(body));
 }
 
-function readBody(req, res) {
+const parseObject = (raw) => {
+  const body = JSON.parse(raw.toString('utf8'));
+  if (!body || typeof body !== 'object') throw new Error('not an object');
+  return body;
+};
+
+function readBody(req, res, parse = parseObject) {
   return new Promise((resolve) => {
     const chunks = [];
     let size = 0;
@@ -89,11 +95,11 @@ function readBody(req, res) {
     req.on('end', () => {
       if (size > BODY_MAX) return;
       try {
-        const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-        if (body && typeof body === 'object') return resolve(body);
-      } catch { /* answered below */ }
-      reply(res, 400, { error: 'bad JSON' });
-      resolve(null);
+        resolve(parse(Buffer.concat(chunks)));
+      } catch {
+        reply(res, 400, { error: 'bad JSON' });
+        resolve(null);
+      }
     });
     req.on('error', () => resolve(null));
   });
@@ -125,7 +131,7 @@ export function buildDecision(item, { behavior, answers, message }) {
   };
 }
 
-export function createServer({ home = HOME, claudeDir = CLAUDE_DIR, listAgents = claudeAgents, sweepMs = 2000, mic = createMic({ home }) } = {}) {
+export function createServer({ home = HOME, claudeDir = CLAUDE_DIR, listAgents = claudeAgents, sweepMs = 2000, voice = createVoice({ home }) } = {}) {
   const key = loadKey(home);
   const pending = new Map();
   let agentsAt = 0;
@@ -236,38 +242,40 @@ export function createServer({ home = HOME, claudeDir = CLAUDE_DIR, listAgents =
     }
     if (res.destroyed) return;
     const id = crypto.randomUUID();
-    mic.stopSession(sessionId); // a dialog is opening there: stop pressing keys
+    voice.cancel(sessionId); // a dialog is opening there: Return would answer it
     const kind = tool === 'AskUserQuestion' ? 'question' : tool === 'ExitPlanMode' ? 'plan' : 'permission';
     pending.set(id, { id, sessionId, kind, tool, input, createdAt: Date.now(), cwd: String(body.cwd || ''), res, misses: 0,
       agentId: data.ID_RE.test(String(body.agent_id)) ? body.agent_id : null });
     res.on('close', () => pending.delete(id));
   }
 
-  async function phonePost(req, res) {
+  async function phonePost(req, res, type = 'application/json', parse) {
     const origin = `http://localhost:${server.address().port}`;
     if (req.headers.origin !== origin) return reply(res, 403, { error: 'bad origin' });
-    if (!String(req.headers['content-type']).startsWith('application/json')) return reply(res, 415, { error: 'JSON only' });
-    return readBody(req, res);
+    if (!String(req.headers['content-type']).startsWith(type)) return reply(res, 415, { error: `${type} only` });
+    return readBody(req, res, parse);
   }
 
-  async function dictate(req, res) {
+  async function transcribe(req, res, lang) {
+    const wav = await phonePost(req, res, 'audio/wav', (b) => b);
+    if (!wav) return;
+    if (!Object.hasOwn(LOCALES, lang) || wav.toString('latin1', 0, 4) !== 'RIFF') return reply(res, 400, { error: 'bad recording' });
+    return reply(res, 200, { text: await voice.transcribe(wav, lang) });
+  }
+
+  async function send(req, res) {
     const body = await phonePost(req, res);
     if (!body) return;
-    const { action, press, sessionId } = body;
-    if (!data.ID_RE.test(String(press))) return reply(res, 400, { error: 'bad press id' });
-    if (action === 'stop') {
-      mic.stop(press);
-      return reply(res, 200, { state: 'stopped' });
-    }
-    if (action === 'keep') return reply(res, 200, mic.keep(press));
-    if (action !== 'hold' && action !== 'send') return reply(res, 400, { error: 'bad action' });
+    const { sessionId } = body;
+    const text = typeof body.text === 'string' ? cleanText(body.text) : '';
+    if (!text || text.length > 10000) return reply(res, 400, { error: 'bad text' });
     // Fresh, not cached: Return in an open dialog would mean "Yes".
     const agent = (await listAgents()).find((a) => a && a.sessionId === sessionId);
     if (!agent) return reply(res, 404, { error: 'no such session' });
     if (agent.status === 'waiting' || [...pending.values()].some((p) => p.sessionId === sessionId)) {
       return reply(res, 200, { error: 'Answer what Claude is asking first.' });
     }
-    return reply(res, 200, await mic.begin(action, press, sessionId, agent.pid));
+    return reply(res, 200, await voice.send(sessionId, agent.pid, text));
   }
 
   async function answer(req, res) {
@@ -311,7 +319,8 @@ export function createServer({ home = HOME, claudeDir = CLAUDE_DIR, listAgents =
     if (!p.startsWith('/api/')) return reply(res, 404, { error: 'not found' });
     if (!sameKey(cookieKey(req), key)) return reply(res, 401, { error: 'not paired' });
     if (req.method === 'POST' && p === '/api/answer') return answer(req, res);
-    if (req.method === 'POST' && p === '/api/mic') return dictate(req, res);
+    if (req.method === 'POST' && p === '/api/voice') return transcribe(req, res, url.searchParams.get('lang'));
+    if (req.method === 'POST' && p === '/api/send') return send(req, res);
     if (req.method === 'GET' && p === '/api/deck') return reply(res, 200, await deck());
     const m = req.method === 'GET' && /^\/api\/session\/([A-Za-z0-9_-]{1,80})$/.exec(p);
     if (m) {

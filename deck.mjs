@@ -6,7 +6,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { HOME, PORT, loadKey, usbSerial } from './server.mjs';
-import { micApp } from './mic.mjs';
+import { sendApp, transcriber } from './voice.mjs';
 import { SSH_PORT, sshDir, writeWifi } from './wifi.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -117,7 +117,7 @@ ${args.map((a) => `    <string>${xml(a)}</string>`).join('\n')}
 `;
 }
 
-const run = (cmd, args) => execFileSync(cmd, args, { encoding: 'utf8', timeout: 15000, stdio: ['ignore', 'pipe', 'pipe'] });
+const run = (cmd, args, timeout = 15000) => execFileSync(cmd, args, { encoding: 'utf8', timeout, stdio: ['ignore', 'pipe', 'pipe'] });
 
 function phone() {
   const serial = usbSerial(run('adb', ['devices']));
@@ -182,32 +182,32 @@ function wifi() {
   console.log(run('ssh-keygen', ['-l', '-f', `${hostKey}.pub`]).trim());
 }
 
-const MIC_ID = 'com.claude-deck.mic';
+const SEND_ID = 'com.claude-deck.send';
 
-// Rebuilt only when missing: a rebuilt app has a new signature and would lose its macOS permission.
-function buildMicApp() {
-  const app = micApp(HOME);
+function buildVoice() {
+  run('swiftc', ['-O', '-parse-as-library', '-o', transcriber(HOME), path.join(ROOT, 'transcribe.swift')], 120000);
+  // Built only when missing: a rebuilt app has a new signature and would lose its macOS permission.
+  const app = sendApp(HOME);
   if (fs.existsSync(app)) return;
-  run('osacompile', ['-l', 'JavaScript', '-o', app, path.join(ROOT, 'mic-helper.js')]);
+  run('osacompile', ['-l', 'JavaScript', '-o', app, path.join(ROOT, 'send-helper.js')]);
   const info = path.join(app, 'Contents', 'Info.plist');
-  run('plutil', ['-replace', 'CFBundleIdentifier', '-string', MIC_ID, info]);
+  run('plutil', ['-replace', 'CFBundleIdentifier', '-string', SEND_ID, info]);
   run('plutil', ['-replace', 'LSUIElement', '-bool', 'true', info]);
   run('codesign', ['--force', '--sign', '-', app]);
   console.log(`Built ${app}`);
 }
 
-function removeMicApp() {
-  if (!fs.existsSync(micApp(HOME))) return;
-  for (const service of ['Accessibility', 'AppleEvents']) {
-    try { run('tccutil', ['reset', service, MIC_ID]); } catch { /* never granted */ }
-  }
-  fs.rmSync(micApp(HOME), { recursive: true, force: true });
-  console.log('Removed the dictation helper and its permissions');
+function removeVoice() {
+  fs.rmSync(transcriber(HOME), { force: true });
+  if (!fs.existsSync(sendApp(HOME))) return;
+  try { run('tccutil', ['reset', 'AppleEvents', SEND_ID]); } catch { /* never granted */ }
+  fs.rmSync(sendApp(HOME), { recursive: true, force: true });
+  console.log('Removed the dictation helper and its permission');
 }
 
 function install() {
   loadKey(HOME);
-  buildMicApp();
+  buildVoice();
   installSettings(settingsFile(), HOME);
   console.log(`Added the status line and permission hook to ${settingsFile()}`);
   startAgent(LABEL, [process.execPath, path.join(ROOT, 'server.mjs')], 'server.log');
@@ -231,7 +231,7 @@ function uninstall() {
   bootout();
   fs.rmSync(plistFile(), { force: true });
   wifiOff();
-  removeMicApp();
+  removeVoice();
   console.log('Server stopped');
   const saved = path.join(HOME, 'phone.json');
   if (!fs.existsSync(saved)) return;

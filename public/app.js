@@ -404,73 +404,150 @@ function sessionScreen(route) {
 
 /* ---------- dictation ---------- */
 
-function postMic(body) {
-  return api('/api/mic', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
-    .then((res) => res.json());
+const MAX_TALK_MS = 120000;
+const drafts = new Map(); // session id -> text not sent yet
+
+function wavFile(chunks, rate) {
+  const length = chunks.reduce((n, c) => n + c.length, 0);
+  const wav = new DataView(new ArrayBuffer(44 + length * 2));
+  const word = (at, text) => { for (let i = 0; i < 4; i += 1) wav.setUint8(at + i, text.charCodeAt(i)); };
+  word(0, 'RIFF'); wav.setUint32(4, 36 + length * 2, true); word(8, 'WAVE');
+  word(12, 'fmt '); wav.setUint32(16, 16, true); wav.setUint16(20, 1, true); wav.setUint16(22, 1, true);
+  wav.setUint32(24, rate, true); wav.setUint32(28, rate * 2, true); wav.setUint16(32, 2, true); wav.setUint16(34, 16, true);
+  word(36, 'data'); wav.setUint32(40, length * 2, true);
+  let at = 44;
+  chunks.forEach((c) => c.forEach((v) => { wav.setInt16(at, Math.max(-1, Math.min(1, v)) * 32767, true); at += 2; }));
+  return wav.buffer;
 }
 
-// Hold to talk through the Mac's mic, release to stop, then send with a second button.
+// Resolves to a function that stops the phone's mic and returns the recording.
+async function record() {
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 } });
+  const ctx = new AudioContext({ sampleRate: 16000 });
+  const chunks = [];
+  const tap = ctx.createScriptProcessor(4096, 1, 1);
+  tap.onaudioprocess = (e) => chunks.push(new Float32Array(e.inputBuffer.getChannelData(0)));
+  ctx.createMediaStreamSource(stream).connect(tap);
+  tap.connect(ctx.destination);
+  ctx.resume();
+  return () => {
+    stream.getTracks().forEach((t) => t.stop());
+    tap.onaudioprocess = null;
+    ctx.close();
+    return wavFile(chunks, ctx.sampleRate);
+  };
+}
+
+// Hold to talk into this phone, release to get the text, fix it if needed, then send with a second button.
 function micBar(sessionId) {
   const node = el('div', 'mic');
+  const text = el('textarea');
+  const lang = el('button', 'lang');
   const talk = el('button', 'talk', 'Hold to talk');
   const send = el('button', 'send', 'Send');
-  add(node, talk, send);
-  let press = null;
-  let beat = null;
+  add(node, text, lang, talk, send);
+  text.rows = 3;
+  text.setAttribute('aria-label', 'Message to send');
+  let press = null; // the hold in progress
+  let busy = false; // turning speech into text, or sending
 
-  function show(text, cls) {
-    talk.textContent = text;
+  function draw() {
+    drafts.set(sessionId, text.value);
+    text.hidden = !text.value;
+    send.disabled = busy || Boolean(press) || !text.value.trim();
+    talk.disabled = busy;
+  }
+
+  function show(label, cls) {
+    talk.textContent = label;
     talk.className = 'talk ' + (cls || '');
   }
 
-  function release() {
-    if (!press) return;
-    const id = press;
-    press = null;
-    clearInterval(beat);
-    show('Hold to talk');
-    postMic({ action: 'stop', press: id }).catch(() => {}); // unheard, the Mac stops by itself within 3 s
-    // Give Claude a moment to write the last words before they can be sent.
-    setTimeout(() => { send.disabled = Boolean(press); }, 1500);
+  function drawLang() {
+    lang.textContent = (localStorage.lang || 'en').toUpperCase();
+    lang.setAttribute('aria-label', 'Spoken language: ' + (localStorage.lang === 'fr' ? 'French' : 'English'));
   }
 
-  function fail(id, error) {
-    if (press !== id) return;
-    release();
-    notice(error);
+  async function hold() {
+    if (press || busy) return;
+    const mine = { stop: null, timer: null };
+    press = mine;
+    show('Wait...', 'wait');
+    draw();
+    try {
+      const stop = await record();
+      if (press !== mine) return stop(); // released before the mic was ready
+      mine.stop = stop;
+      mine.timer = setTimeout(release, MAX_TALK_MS);
+      show('Listening', 'live');
+    } catch (e) {
+      if (press === mine) press = null;
+      show('Hold to talk');
+      draw();
+      notice(e.name === 'NotAllowedError' ? 'Allow the microphone for this page in Chrome.' : 'This phone\u2019s mic is not available.');
+    }
+  }
+
+  async function release() {
+    if (!press) return;
+    const stop = press.stop;
+    clearTimeout(press.timer);
+    press = null;
+    if (!stop) {
+      show('Hold to talk');
+      draw();
+      return;
+    }
+    busy = true;
+    show('Writing...', 'wait');
+    draw();
+    try {
+      await new Promise((r) => setTimeout(r, 300)); // the last word is still on its way from the mic
+      const res = await api('/api/voice?lang=' + (localStorage.lang || 'en'), { method: 'POST', headers: { 'content-type': 'audio/wav' }, body: stop() });
+      const r = await res.json();
+      if (r.text) {
+        text.value = (text.value.trim() + ' ' + r.text).trim();
+        text.scrollTop = text.scrollHeight;
+      } else notice(r.error || 'Nothing heard. Try again.');
+    } catch (e) {
+      notice('Could not reach the Mac. Say it again.');
+    }
+    busy = false;
+    show('Hold to talk');
+    draw();
   }
 
   talk.addEventListener('touchstart', (e) => {
     e.preventDefault();
-    if (press) return;
-    const id = 'p' + Date.now() + Math.random().toString(36).slice(2, 8);
-    press = id;
-    send.disabled = true;
-    show('Wait...', 'wait');
-    const check = (r) => {
-      if (r.error) fail(id, r.error);
-      else if (press === id && r.state === 'listening') show('Listening', 'live');
-    };
-    postMic({ action: 'hold', press: id, sessionId }).then((r) => {
-      check(r);
-      if (press !== id) postMic({ action: 'stop', press: id }).catch(() => {});
-    }).catch(() => fail(id, 'Could not reach the Mac.'));
-    beat = setInterval(() => postMic({ action: 'keep', press: id }).then(check).catch(() => fail(id, 'Link lost, stopped.')), 1000);
+    hold();
   }, { passive: false });
   talk.addEventListener('touchend', release);
   talk.addEventListener('touchcancel', release);
   talk.addEventListener('contextmenu', (e) => e.preventDefault());
+  text.oninput = draw;
+  lang.onclick = () => {
+    localStorage.lang = localStorage.lang === 'fr' ? 'en' : 'fr';
+    drawLang();
+  };
 
   send.onclick = async () => {
-    send.disabled = true;
+    busy = true;
+    draw();
     try {
-      const r = await postMic({ action: 'send', press: 's' + Date.now(), sessionId });
+      const res = await api('/api/send', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sessionId, text: text.value }) });
+      const r = await res.json();
+      if (r.ok) text.value = '';
       notice(r.error || 'Sent to Claude.');
     } catch (e) {
-      notice('Not sent. Could not reach the Mac.');
+      notice('No answer from the Mac. Check the session before sending again.');
     }
-    send.disabled = false;
+    busy = false;
+    draw();
   };
+
+  text.value = drafts.get(sessionId) || '';
+  drawLang();
+  draw();
   return { node, release };
 }
 
