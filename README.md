@@ -52,7 +52,8 @@ characters as pasted text.
 
 - Usage limits update only when an interactive Claude Code session replies.
 - A prompt without a hook is answered on the Mac.
-- The phone loses the link when the Mac sleeps. If it stays lost, tap **Mac** in ConnectBot.
+- The phone loses the link when the Mac sleeps. If it stays lost, open **Mac** in
+  ConnectBot, then the three-dot menu, then **Reconnect**.
 - The first read of a transcript covers its last 32 MB, and the feed shows the last 150 items.
 - Wi-Fi needs the SSH app: Android 7.1 refuses `adb reverse` over Wi-Fi.
 - Reduced-motion settings are honoured from Chrome 74; older phones always animate.
