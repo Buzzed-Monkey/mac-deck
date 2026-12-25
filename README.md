@@ -1,22 +1,81 @@
-# Claude Deck
+# Mac Deck
 
-An old Android phone as a command center for Claude Code on this Mac: sessions, subagents, usage
-limits, and answering questions, permission prompts and plans.
+An old Android phone as a deck of buttons for your Mac: screenshots, sound, music, apps, folders, sites, lock and
+sleep. It also shows your Claude Code sessions, and lets you answer their questions and permission prompts.
 
 Needs Node 22+, `adb`, and a phone with USB debugging on. No dependencies, no build step.
 
-    node deck.mjs install     # status line + permission hook, start at login, keep phone awake on charge
-    node deck.mjs open        # pair and open the page in Chrome on the phone
-    node deck.mjs uninstall   # undo all of the above
+    node deck.mjs install       # start at login, Claude status line + permission hook, keep phone awake on charge
+    node deck.mjs open          # pair and open Mac Deck in Chrome on the phone
+    node deck.mjs open claude   # open the Claude sessions page
+    node deck.mjs uninstall     # undo all of the above
 
-To start in full screen, choose Add to Home screen in Chrome's menu once, then open the Deck icon.
-`deck.mjs open` is for pairing; it opens a normal tab.
+To start in full screen, choose Add to Home screen in Chrome's menu once, on each page you use.
 
 `node --test` runs the checks.
 
-**Anyone holding the unlocked phone can approve commands on this Mac.** The server listens on
-127.0.0.1 only; the phone reaches it through `adb reverse`, or over home Wi-Fi as below. The key lives in `~/.claude-deck/key`.
-Delete that file and restart the server to revoke a paired browser.
+**Anyone holding the unlocked phone can press these buttons and approve Claude's commands on this Mac.** The server
+listens on 127.0.0.1 only; the phone reaches it through `adb reverse`, or over home Wi-Fi as below. The key lives in
+`~/.mac-deck/key`. Delete that file and restart the server to revoke a paired browser.
+
+## Buttons
+
+Edit `mac-deck.json` to change the buttons; no restart needed.
+A button's `run` is one of `app`, `open` (a path or a site), `project` (opens in VS Code), `keys`
+(such as `cmd+shift+4`; the keys allowed are in `mac.mjs`) or `do` (`lock`, `sleep`). `ask` adds a confirmation.
+Everything made in the Mac's Shortcuts app is listed by itself.
+
+The phone can only name a button, never send a command. Buttons that press keys, and the music buttons, use
+`Mac Deck Keys.app`, which must be allowed once under Accessibility. Lock turns the screen off, which locks this
+Mac only if macOS asks for the password immediately.
+
+The **Sessions** button opens the Claude page, at `/claude`.
+
+## Claude sessions
+
+### Replies and dictation
+
+Open a session on the phone, type in the box at the bottom and tap **Send**. To dictate, hold **Hold to
+talk** and speak into the phone. On release the words appear in the box, where you can fix them or hold
+again to add more. The **EN**/**FR** button sets the language you speak.
+
+The recording goes to this Mac only, where macOS turns it into text offline (macOS 26 or later) and the
+file is deleted. `Mac Deck Send.app` in `~/.mac-deck` puts the text in the session's Terminal tab,
+which can stay in the background, and needs permission to control Terminal. To change it, edit
+`send-helper.js`, delete the app, run install again and allow it again. Sessions outside the Terminal app
+are not supported. One recording lasts two minutes at most. Claude sees messages over about 800
+characters as pasted text.
+
+In a session, a filled label and a box mark **your prompt**, white text marks the **answer**, and dim text on a
+dashed line is Claude's **thinking**: notes and tool calls on the way. Claude does not save all of its thinking.
+
+### Sessions, skills and the agent graph
+
+- **New session** lists the folders you already trust in Claude. Picking one opens a Terminal window on the
+  Mac with Claude in it. Other folders are left out, because Claude would open on a trust question the phone
+  cannot show.
+- **X** in a session closes it after a confirmation. The conversation is kept: `claude --resume`.
+- **/** next to the reply box lists that session's skills, most used first. Picking one puts it in the box.
+  Skills that only you can start, and built-in commands, are not listed, but can be typed.
+- **Agent graph** shows the open sessions, their running agents, what each is doing and on which model.
+
+### Status colours
+
+amber **needs you**, blue **finished**, green **working**, grey-green **idle**, red **failed**, violet **done**
+and grey **stopped** (background sessions). A session is finished when Claude's answer is ready and you have not
+looked yet. Opening it on the phone, or clicking its Terminal window on the Mac, makes it idle.
+
+### Model, mode and clear
+
+The button beside **/** carries the name of the session's model and opens these three:
+
+- **Model** types `/model` in the session. As on the Mac, this also changes the default for new sessions, and
+  in the middle of a chat Claude re-reads all of it. An agent keeps the model it was started with.
+- **Mode** presses Shift+Tab until the Terminal window shows the mode you picked. Bypass permissions is not offered.
+- **Clear** types `/clear`. The phone follows to the new, empty chat; the old one is in `claude --resume`.
+
+Model and clear wait until Claude has finished. A half-typed message on the Mac is set aside first (Claude shows
+"draft stashed") and comes back after the next message, or with Ctrl+S.
 
 ## Home Wi-Fi
 
@@ -35,64 +94,6 @@ Reserve the Mac's address in the router. If it changes, run the command again an
 While this is on, the server leaves the USB link alone, because both would claim the phone's port 4747.
 With ConnectBot closed and the cable in, `deck.mjs open` sets up USB by hand.
 
-## Replies and dictation
-
-Open a session on the phone, type in the box at the bottom and tap **Send**. To dictate, hold **Hold to
-talk** and speak into the phone. On release the words appear in the box, where you can fix them or hold
-again to add more. The **EN**/**FR** button sets the language you speak.
-
-The recording goes to this Mac only, where macOS turns it into text offline (macOS 26 or later) and the
-file is deleted. `Claude Deck Send.app` in `~/.claude-deck` puts the text in the session's Terminal tab,
-which can stay in the background, and needs permission to control Terminal. To change it, edit
-`send-helper.js`, delete the app, run install again and allow it again. Sessions outside the Terminal app
-are not supported. One recording lasts two minutes at most. Claude sees messages over about 800
-characters as pasted text.
-
-In a session, a filled label and a box mark **your prompt**, white text marks the **answer**, and dim text on a
-dashed line is Claude's **thinking**: notes and tool calls on the way. Claude does not save all of its thinking.
-
-## Sessions, skills and the agent graph
-
-- **New session** lists the folders you already trust in Claude. Picking one opens a Terminal window on the
-  Mac with Claude in it. Other folders are left out, because Claude would open on a trust question the phone
-  cannot show.
-- **X** in a session closes it after a confirmation. The conversation is kept: `claude --resume`.
-- **/** next to the reply box lists that session's skills, most used first. Picking one puts it in the box.
-  Skills that only you can start, and built-in commands, are not listed, but can be typed.
-- **Agent graph** shows the open sessions, their running agents, what each is doing and on which model.
-
-## Status colours
-
-amber **needs you**, blue **finished**, green **working**, grey-green **idle**, red **failed**, violet **done**
-and grey **stopped** (background sessions). A session is finished when Claude's answer is ready and you have not
-looked yet. Opening it on the phone, or clicking its Terminal window on the Mac, makes it idle.
-
-## Model, mode and clear
-
-The button beside **/** carries the name of the session's model and opens these three:
-
-- **Model** types `/model` in the session. As on the Mac, this also changes the default for new sessions, and
-  in the middle of a chat Claude re-reads all of it. An agent keeps the model it was started with.
-- **Mode** presses Shift+Tab until the Terminal window shows the mode you picked. Bypass permissions is not offered.
-- **Clear** types `/clear`. The phone follows to the new, empty chat; the old one is in `claude --resume`.
-
-Model and clear wait until Claude has finished. A half-typed message on the Mac is set aside first (Claude shows
-"draft stashed") and comes back after the next message, or with Ctrl+S.
-
-## Mac Deck
-
-    node deck.mjs open mac    # open it on the phone, then Add to Home screen in Chrome's menu
-
-A separate page at `/mac` with buttons for this Mac: screenshots, sound, music, apps, folders, sites, lock and
-sleep. Its Claude Deck button opens the other page. Edit `mac-deck.json` to change the buttons; no restart needed.
-A button's `run` is one of `app`, `open` (a path or a site), `project` (opens in VS Code), `keys`
-(such as `cmd+shift+4`; the keys allowed are in `mac.mjs`) or `do` (`lock`, `sleep`). `ask` adds a confirmation.
-Everything made in the Mac's Shortcuts app is listed by itself.
-
-The phone can only name a button, never send a command. Buttons that press keys, and the music buttons, use
-`Mac Deck Keys.app`, which must be allowed once under Accessibility. Lock turns the screen off, which locks this
-Mac only if macOS asks for the password immediately.
-
 ## Limits
 
 - Usage limits update only when an interactive Claude Code session replies.
@@ -104,7 +105,7 @@ Mac only if macOS asks for the password immediately.
 - Wi-Fi needs the SSH app: Android 7.1 refuses `adb reverse` over Wi-Fi.
 - Reduced-motion settings are honoured from Chrome 74; older phones always animate.
 
-Settings: `DECK_PORT` (4747), `DECK_HOME` (~/.claude-deck), `CLAUDE_CONFIG_DIR` (~/.claude),
+Settings: `DECK_PORT` (4747), `DECK_HOME` (~/.mac-deck), `CLAUDE_CONFIG_DIR` (~/.claude),
 `DECK_NO_ADB=1` to run the server without touching the phone.
 
 ## License
