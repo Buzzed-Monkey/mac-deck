@@ -433,6 +433,63 @@ test('page files avoid what Chrome 56 lacks', () => {
   for (const css of [read('style.css'), read('mac/style.css').replace(/\.grid/g, '')]) assert.doesNotMatch(css, /grid|[^a-z-]gap:|\binset *:|[( :](min|max|clamp)\(|aspect-ratio|focus-visible/);
 });
 
+// Runs public/app.js with just enough of a page around it for the deck screen.
+function claudePage(fetch) {
+  const element = () => {
+    const node = {
+      childNodes: [],
+      classList: { add() {}, remove() {}, toggle() {} },
+      get firstChild() { return node.childNodes[0] || null; },
+      appendChild(child) { node.childNodes.push(child); child.parentNode = node; },
+      removeChild(child) { node.childNodes.splice(node.childNodes.indexOf(child), 1); child.parentNode = null; },
+      setAttribute() {},
+    };
+    return node;
+  };
+  const ids = {};
+  const byId = (id) => ids[id] || (ids[id] = element());
+  const timers = [];
+  const context = vm.createContext({
+    fetch,
+    document: { getElementById: byId, createElement: element, body: element(), addEventListener() {} },
+    window: { addEventListener() {} },
+    location: { hash: '' },
+    setTimeout: (fn, ms) => timers.push({ fn, ms }),
+    clearTimeout() {},
+    setInterval() {},
+  });
+  vm.runInContext(fs.readFileSync(path.join(root, 'public', 'app.js'), 'utf8'), context);
+  return { context, timers, byId };
+}
+
+test('Claude page: slow actions get longer than the 8 s of everything else', () => {
+  const page = claudePage(() => new Promise(() => {}));
+  const wait = (url) => {
+    page.context.api(url);
+    return page.timers[page.timers.length - 1].ms;
+  };
+  assert.deepEqual(['/api/voice?lang=fr', '/api/send', '/api/control', '/api/deck', '/api/answer'].map(wait),
+    [100000, 30000, 30000, 8000, 8000]);
+});
+
+test('Claude page: keeps polling when the link drops after "Not paired"', async () => {
+  const deck = { now: Date.now(), tz: 0, limits: {}, sessions: [], pending: [] };
+  const replies = [200, 401, 0, 200];
+  const page = claudePage(async () => {
+    const status = replies.shift();
+    if (!status) throw new Error('offline');
+    return { ok: status === 200, status, json: async () => deck };
+  });
+  const next = () => page.timers.filter((t) => t.fn === page.context.poll).pop().fn();
+  await new Promise((r) => setImmediate(r)); // the poll made on load
+  await next();
+  await next();
+  assert.equal(page.byId('link').textContent, 'Link lost. Is the server running on the Mac?');
+  await next();
+  assert.equal(page.byId('link').hidden, true);
+  assert.equal(page.byId('view').firstChild.className, 'deck');
+});
+
 test('wifi key: only a bare public key is accepted, and it is locked to the dashboard', () => {
   const body = Buffer.concat([Buffer.from([0, 0, 0, 11]), Buffer.from('ssh-ed25519'), Buffer.from([0, 0, 0, 32]), Buffer.alloc(32, 7)]).toString('base64');
   const good = `ssh-ed25519 ${body}`;

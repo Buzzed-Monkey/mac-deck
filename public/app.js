@@ -80,7 +80,9 @@ function notice(text) {
 function api(url, options) {
   // Chrome 56 sends no cookies unless credentials is set.
   const request = fetch(url, Object.assign({ credentials: 'same-origin', cache: 'no-store' }, options));
-  const slow = new Promise((resolve, reject) => setTimeout(() => reject(new Error('timeout')), 8000));
+  // The Mac may take 90 s to write down speech, and over 20 s to type into Terminal.
+  const wait = url.indexOf('/api/voice') === 0 ? 100000 : url === '/api/send' || url === '/api/control' ? 30000 : 8000;
+  const slow = new Promise((resolve, reject) => setTimeout(() => reject(new Error('timeout')), wait));
   return Promise.race([request, slow]);
 }
 
@@ -129,6 +131,7 @@ async function poll() {
   } catch (e) {
     if (e.status === 401 || e.status === 403) {
       deck = null;
+      seenAt = 0; // no data left on screen to give a time for
       screen = null;
       document.body.classList.remove('asking');
       link.hidden = true;
