@@ -174,7 +174,7 @@ function build(s) {
 
   const apps = el('section', 'card grid');
   const deck = el('a', 'app');
-  deck.href = '/';
+  deck.href = '/claude';
   add(apps, appTile('Sessions', '/icon.png', deck));
   deck.firstChild.className = 'own';
   s.apps.forEach((b) => add(apps, press(appTile(b.label.replace(/^Microsoft |^Visual Studio /, '').replace(/^Code$/, 'VS Code'), '/api/mac/icon?app=' + encodeURIComponent(b.label), el('button', 'app')), b)));

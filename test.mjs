@@ -174,7 +174,9 @@ test('auth: key, cookie, Host, Origin, traversal', async (t) => {
   const paired = await s.call('GET', `/pair?k=${s.key}`);
   assert.equal(paired.status, 302);
   assert.match(paired.headers['set-cookie'][0], /HttpOnly; SameSite=Strict/);
-  for (const url of ['/', '/api/deck']) {
+  assert.match((await s.call('GET', '/')).body, /<title>Mac Deck</);
+  assert.match((await s.call('GET', '/claude')).body, /<title>Claude sessions</);
+  for (const url of ['/', '/claude', '/api/deck']) {
     assert.equal((await s.call('GET', url, { headers: { ...s.cookie, host: `evil.test:${s.port}` } })).status, 403);
   }
   assert.equal((await s.answer({ id: 'x', behavior: 'allow' }, { origin: 'http://evil.test' })).status, 403);

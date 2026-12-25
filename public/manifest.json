@@ -1,7 +1,8 @@
 {
+  "id": "/claude",
   "name": "Claude sessions",
   "short_name": "Claude",
-  "start_url": "/",
+  "start_url": "/claude",
   "display": "fullscreen",
   "background_color": "#040807",
   "theme_color": "#040807",

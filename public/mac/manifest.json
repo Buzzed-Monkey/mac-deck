@@ -1,8 +1,8 @@
 {
-  "id": "/mac",
+  "id": "/",
   "name": "Mac Deck",
   "short_name": "Mac Deck",
-  "start_url": "/mac",
+  "start_url": "/",
   "scope": "/",
   "display": "fullscreen",
   "background_color": "#000000",

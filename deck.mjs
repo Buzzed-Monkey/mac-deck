@@ -1,4 +1,4 @@
-// node deck.mjs install | uninstall | open [mac] | wifi '<public key>' | wifi off
+// node deck.mjs install | uninstall | open [claude] | wifi '<public key>' | wifi off
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -278,8 +278,8 @@ function uninstall() {
 }
 
 function open() {
-  const mac = process.argv[3] === 'mac';
-  const url = `http://localhost:${PORT}${mac ? '/mac' : `/pair?k=${loadKey(HOME)}`}`;
+  const claude = process.argv[3] === 'claude';
+  const url = `http://localhost:${PORT}${claude ? '/claude' : `/pair?k=${loadKey(HOME)}`}`;
   const serial = usbSerial(run('adb', ['devices']));
   // Already open on the phone means its Wi-Fi tunnel is up.
   const hex = PORT.toString(16).toUpperCase().padStart(4, '0');
@@ -288,13 +288,13 @@ function open() {
   phone()('am', 'start', '-a', 'android.intent.action.VIEW', '-d', `'${url}'`,
     '--es', 'com.android.browser.application_id', 'com.mac-deck', // reuse our tab instead of adding one
     'com.android.chrome');
-  console.log(`Opened ${mac ? 'Mac' : 'Claude'} Deck on the phone`);
+  console.log(`Opened ${claude ? 'Claude sessions' : 'Mac Deck'} on the phone`);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const action = { install, uninstall, open, wifi }[process.argv[2]];
   if (!action) {
-    console.log('usage: node deck.mjs install | uninstall | open [mac] | wifi "<public key>" | wifi off');
+    console.log('usage: node deck.mjs install | uninstall | open [claude] | wifi "<public key>" | wifi off');
     process.exitCode = 1;
   } else {
     action();

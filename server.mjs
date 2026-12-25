@@ -22,12 +22,12 @@ const MODELS = ['fable', 'opus', 'sonnet', 'haiku']; // Claude's names for the l
 const MODES = ['manual', 'accept edits', 'plan', 'auto'];
 
 const STATIC = {
-  '/': ['index.html', 'text/html; charset=utf-8'],
+  '/claude': ['index.html', 'text/html; charset=utf-8'],
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
   '/style.css': ['style.css', 'text/css; charset=utf-8'],
   '/manifest.json': ['manifest.json', 'application/manifest+json'],
   '/icon.png': ['icon.png', 'image/png'],
-  '/mac': ['mac/index.html', 'text/html; charset=utf-8'],
+  '/': ['mac/index.html', 'text/html; charset=utf-8'],
   '/mac/app.js': ['mac/app.js', 'text/javascript; charset=utf-8'],
   '/mac/style.css': ['mac/style.css', 'text/css; charset=utf-8'],
   '/mac/manifest.json': ['mac/manifest.json', 'application/manifest+json'],
