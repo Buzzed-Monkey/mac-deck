@@ -106,3 +106,7 @@ Mac only if macOS asks for the password immediately.
 
 Settings: `DECK_PORT` (4747), `DECK_HOME` (~/.claude-deck), `CLAUDE_CONFIG_DIR` (~/.claude),
 `DECK_NO_ADB=1` to run the server without touching the phone.
+
+## License
+
+MIT, see `LICENSE`. The VT323 font has its own, the SIL Open Font License: `public/VT323-OFL.txt`.
