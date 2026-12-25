@@ -1,4 +1,4 @@
-// Status line command: save limits and context for Claude Deck, print a short summary on the Mac.
+// Status line command: save limits and context for Mac Deck, print a short summary on the Mac.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -10,7 +10,7 @@ try {
   const limits = input.rate_limits || {};
   line = `5h ${pct(limits.five_hour)} | 7d ${pct(limits.seven_day)}`;
   if (/^[A-Za-z0-9_-]{1,80}$/.test(input.session_id)) {
-    const home = process.env.DECK_HOME || path.join(os.homedir(), '.claude-deck');
+    const home = process.env.DECK_HOME || path.join(os.homedir(), '.mac-deck');
     const dir = path.join(home, 'status');
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     const file = path.join(dir, `${input.session_id}.json`);

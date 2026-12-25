@@ -72,7 +72,7 @@ async function api(body) {
   if (body) Object.assign(options, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
   const slow = new Promise((resolve, reject) => setTimeout(() => reject(new Error('timeout')), 8000));
   const res = await Promise.race([fetch('/api/mac', options), slow]);
-  if (res.status === 401) return { error: 'Not paired. Open Claude Deck from the Mac once.' };
+  if (res.status === 401) return { error: 'Not paired. On the Mac, run: node deck.mjs open' };
   return res.json();
 }
 
@@ -175,7 +175,7 @@ function build(s) {
   const apps = el('section', 'card grid');
   const deck = el('a', 'app');
   deck.href = '/';
-  add(apps, appTile('Claude Deck', '/icon.png', deck));
+  add(apps, appTile('Sessions', '/icon.png', deck));
   deck.firstChild.className = 'own';
   s.apps.forEach((b) => add(apps, press(appTile(b.label.replace(/^Microsoft |^Visual Studio /, '').replace(/^Code$/, 'VS Code'), '/api/mac/icon?app=' + encodeURIComponent(b.label), el('button', 'app')), b)));
   const tools = el('section', 'card grid');

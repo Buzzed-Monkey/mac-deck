@@ -17,12 +17,12 @@ export function parsePublicKey(text) {
 }
 
 export function authorizedKey(publicKey, cidr, port) {
-  return `from="${cidr}",restrict,port-forwarding,permitopen="localhost:${port}",permitopen="127.0.0.1:${port}" ${parsePublicKey(publicKey)} claude-deck-phone\n`;
+  return `from="${cidr}",restrict,port-forwarding,permitopen="localhost:${port}",permitopen="127.0.0.1:${port}" ${parsePublicKey(publicKey)} mac-deck-phone\n`;
 }
 
 export function sshdConfig({ home, address, user, port }) {
   const dir = sshDir(home);
-  return `# Claude Deck over home Wi-Fi: key only, no terminal, only the dashboard port. Written by deck.mjs.
+  return `# Mac Deck over home Wi-Fi: key only, no terminal, only the dashboard port. Written by deck.mjs.
 Port ${SSH_PORT}
 AddressFamily inet
 ListenAddress ${address}

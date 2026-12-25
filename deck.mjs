@@ -11,8 +11,8 @@ import { keysApp } from './mac.mjs';
 import { SSH_PORT, sshDir, writeWifi } from './wifi.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
-const LABEL = 'com.claude-deck';
-const SSH_LABEL = 'com.claude-deck.ssh';
+const LABEL = 'com.mac-deck';
+const SSH_LABEL = 'com.mac-deck.ssh';
 const HOOK_SCRIPT = path.join(ROOT, 'hook.mjs');
 const STATUS_SCRIPT = path.join(ROOT, 'statusline.mjs');
 const PHONE_SETTING = 'stay_on_while_plugged_in';
@@ -175,7 +175,7 @@ function wifi() {
     home: HOME, address: home.address, cidr: network, user: os.userInfo().username, port: PORT, publicKey,
   });
   const hostKey = path.join(sshDir(HOME), 'host_key');
-  if (!fs.existsSync(hostKey)) run('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-C', 'claude-deck', '-f', hostKey]);
+  if (!fs.existsSync(hostKey)) run('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-C', 'mac-deck', '-f', hostKey]);
   run('/usr/sbin/sshd', ['-t', '-f', config]);
   stopSsh();
   startAgent(SSH_LABEL, ['/usr/sbin/sshd', '-D', '-e', '-f', config], 'ssh.log');
@@ -183,8 +183,8 @@ function wifi() {
   console.log(run('ssh-keygen', ['-l', '-f', `${hostKey}.pub`]).trim());
 }
 
-const SEND_ID = 'com.claude-deck.send';
-const KEYS_ID = 'com.claude-deck.keys';
+const SEND_ID = 'com.mac-deck.send';
+const KEYS_ID = 'com.mac-deck.keys';
 
 function buildVoice() {
   run('swiftc', ['-O', '-parse-as-library', '-o', transcriber(HOME), path.join(ROOT, 'transcribe.swift')], 120000);
@@ -286,7 +286,7 @@ function open() {
   const taken = serial && new RegExp(`:${hex} \\S+ 0A `).test(phone()('cat', '/proc/net/tcp', '/proc/net/tcp6'));
   if (serial && !taken) run('adb', ['-s', serial, 'reverse', `tcp:${PORT}`, `tcp:${PORT}`]);
   phone()('am', 'start', '-a', 'android.intent.action.VIEW', '-d', `'${url}'`,
-    '--es', 'com.android.browser.application_id', 'com.claude-deck', // reuse our tab instead of adding one
+    '--es', 'com.android.browser.application_id', 'com.mac-deck', // reuse our tab instead of adding one
     'com.android.chrome');
   console.log(`Opened ${mac ? 'Mac' : 'Claude'} Deck on the phone`);
 }

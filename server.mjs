@@ -1,4 +1,4 @@
-// Claude Deck server. Listens on 127.0.0.1 only; the phone reaches it through `adb reverse`.
+// Mac Deck server. Listens on 127.0.0.1 only; the phone reaches it through `adb reverse`.
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -13,11 +13,11 @@ import { createMac } from './mac.mjs';
 import { wifiOn } from './wifi.mjs';
 
 export const PORT = Number(process.env.DECK_PORT) || 4747;
-export const HOME = process.env.DECK_HOME || path.join(os.homedir(), '.claude-deck');
+export const HOME = process.env.DECK_HOME || path.join(os.homedir(), '.mac-deck');
 const CLAUDE_DIR = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
 const PUBLIC = fileURLToPath(new URL('./public/', import.meta.url));
 const BODY_MAX = 5 * 1024 * 1024;
-const COOKIE = 'claude_deck';
+const COOKIE = 'mac_deck';
 const MODELS = ['fable', 'opus', 'sonnet', 'haiku']; // Claude's names for the latest of each
 const MODES = ['manual', 'accept edits', 'plan', 'auto'];
 
@@ -130,7 +130,7 @@ function readBody(req, res, parse = parseObject) {
 export function buildDecision(item, { behavior, answers, message }) {
   if (behavior === 'deny') {
     if (answers !== undefined) return null;
-    const text = typeof message === 'string' && message.trim() ? data.clip(message, 2000) : 'Denied from Claude Deck.';
+    const text = typeof message === 'string' && message.trim() ? data.clip(message, 2000) : 'Denied from Mac Deck.';
     return { behavior: 'deny', message: text };
   }
   if (behavior !== 'allow') return null;
@@ -507,7 +507,7 @@ export function linkPhone(port, run = adb, wifi = () => wifiOn(HOME)) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const server = createServer();
   server.listen(PORT, '127.0.0.1', () => {
-    console.log(`Claude Deck on http://localhost:${PORT}`);
+    console.log(`Mac Deck on http://localhost:${PORT}`);
     if (!process.env.DECK_NO_ADB) linkPhone(PORT);
     // A sleeping Mac drops the phone, and ConnectBot does not retry. -s applies on mains power only; -w ends with this server.
     spawn('caffeinate', ['-s', '-w', String(process.pid)], { stdio: 'ignore' }).on('error', (e) => console.error('caffeinate:', e.message));

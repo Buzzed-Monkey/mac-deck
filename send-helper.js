@@ -1,4 +1,4 @@
-// Compiled into "Claude Deck Send.app" by deck.mjs, so macOS can let this app alone control Terminal.
+// Compiled into "Mac Deck Send.app" by deck.mjs, so macOS can let this app alone control Terminal.
 // Arguments: a session's tty, a file with the text, and what to do with it: send, model or mode.
 // Works while the tab is in the background.
 ObjC.import('Foundation');

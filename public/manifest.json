@@ -1,6 +1,6 @@
 {
-  "name": "Claude Deck",
-  "short_name": "Deck",
+  "name": "Claude sessions",
+  "short_name": "Claude",
   "start_url": "/",
   "display": "fullscreen",
   "background_color": "#040807",

@@ -4,12 +4,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 
-export const sendApp = (home) => path.join(home, 'Claude Deck Send.app');
+export const sendApp = (home) => path.join(home, 'Mac Deck Send.app');
 export const transcriber = (home) => path.join(home, 'transcribe');
 export const LOCALES = { en: 'en-US', fr: 'fr-FR' };
 
 const MESSAGES = {
-  'no-access': 'On the Mac, allow "Claude Deck Send" to control Terminal in System Settings, Privacy & Security, Automation.',
+  'no-access': 'On the Mac, allow "Mac Deck Send" to control Terminal in System Settings, Privacy & Security, Automation.',
   'no-tab': 'Not available: this session is not in the Mac\'s Terminal app.',
   cancelled: 'Not sent: Claude just asked something.',
   'no-mode': 'The mode is not visible in that Terminal window.',

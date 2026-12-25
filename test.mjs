@@ -132,7 +132,7 @@ async function start(agent = {}, voiceFor = () => undefined, sessionsFor = () =>
     req.on('error', reject);
     req.end(body);
   });
-  const cookie = { cookie: `claude_deck=${key}` };
+  const cookie = { cookie: `mac_deck=${key}` };
   const deck = async () => (await call('GET', '/api/deck', { headers: cookie })).body;
   const answer = (body, headers = {}) => call('POST', '/api/answer', {
     headers: { ...cookie, origin, 'content-type': 'application/json', ...headers }, body: line(body) });
@@ -168,7 +168,7 @@ test('auth: key, cookie, Host, Origin, traversal', async (t) => {
   assert.equal(fs.statSync(path.join(s.home, 'key')).mode & 0o777, 0o600);
   assert.equal(fs.statSync(s.home).mode & 0o777, 0o700);
   assert.equal((await s.call('GET', '/api/deck')).status, 401);
-  assert.equal((await s.call('GET', '/api/deck', { headers: { cookie: 'claude_deck=no' } })).status, 401);
+  assert.equal((await s.call('GET', '/api/deck', { headers: { cookie: 'mac_deck=no' } })).status, 401);
   assert.equal((await s.call('POST', '/hook', { body: '{}' })).status, 401);
   assert.equal((await s.call('GET', '/pair?k=no')).status, 401);
   const paired = await s.call('GET', `/pair?k=${s.key}`);
@@ -435,7 +435,7 @@ test('wifi key: only a bare public key is accepted, and it is locked to the dash
   const body = Buffer.concat([Buffer.from([0, 0, 0, 11]), Buffer.from('ssh-ed25519'), Buffer.from([0, 0, 0, 32]), Buffer.alloc(32, 7)]).toString('base64');
   const good = `ssh-ed25519 ${body}`;
   assert.equal(authorizedKey(`${good} me@phone\n`, '192.0.2.0/24', 4747),
-    `from="192.0.2.0/24",restrict,port-forwarding,permitopen="localhost:4747",permitopen="127.0.0.1:4747" ${good} claude-deck-phone\n`);
+    `from="192.0.2.0/24",restrict,port-forwarding,permitopen="localhost:4747",permitopen="127.0.0.1:4747" ${good} mac-deck-phone\n`);
   const home = tmp();
   for (const bad of ['', 'off', `command="x" ${good}`, `${good}\n${good}`, 'ssh-ed25519 AAAA', '-----BEGIN PRIVATE KEY-----', undefined]) {
     assert.throws(() => writeWifi({ home, address: '1.2.3.4', cidr: '1.2.3.0/24', user: 'u', port: 1, publicKey: bad }), /public key/);
