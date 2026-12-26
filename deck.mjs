@@ -94,10 +94,13 @@ export function uninstallSettings(file, home) {
 const settingsFile = () => path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'settings.json');
 const plistFile = (label = LABEL) => path.join(os.homedir(), 'Library', 'LaunchAgents', `${label}.plist`);
 
-function plist(label, args, logName) {
+export function plist(label, args, logName) {
   const xml = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   const log = path.join(HOME, logName);
   const PATH = ['/opt/homebrew/bin', path.join(os.homedir(), '.local', 'bin'), '/usr/local/bin', '/usr/bin', '/bin'].join(':');
+  // launchd does not see the shell that ran install, so the server's settings are written here.
+  const settings = label === LABEL ? ['DECK_PORT', 'DECK_HOME', 'CLAUDE_CONFIG_DIR', 'DECK_NO_ADB'] : [];
+  const env = [['PATH', PATH], ...settings.filter((k) => process.env[k]).map((k) => [k, process.env[k]])];
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -112,7 +115,7 @@ ${args.map((a) => `    <string>${xml(a)}</string>`).join('\n')}
   <key>StandardOutPath</key><string>${xml(log)}</string>
   <key>StandardErrorPath</key><string>${xml(log)}</string>
   <key>EnvironmentVariables</key>
-  <dict><key>PATH</key><string>${xml(PATH)}</string></dict>
+  <dict>${env.map(([k, v]) => `<key>${k}</key><string>${xml(v)}</string>`).join('')}</dict>
 </dict>
 </plist>
 `;
