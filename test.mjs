@@ -8,7 +8,7 @@ import vm from 'node:vm';
 import { execFile, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import * as data from './claude-data.mjs';
-import { createServer, usbSerial } from './server.mjs';
+import { createServer, createTerminalInput, usbSerial } from './server.mjs';
 import { createVoice } from './voice.mjs';
 import { createMac, keyArgs } from './mac.mjs';
 import { createSessions } from './sessions.mjs';
@@ -635,6 +635,43 @@ test('a session is finished until it is looked at on the Mac or the phone', asyn
   assert.equal(await state(), 'idle');
   file({ status: 'idle', statusUpdatedAt: Date.now() + 5000, promptedAt: end });
   assert.equal(await state(), 'finished', 'the next answer counts again');
+});
+
+test('terminal input: no tty is 0, a failed lookup is retried, gone pids are forgotten', async (t) => {
+  let out;
+  const looked = [];
+  const statted = [];
+  const lastInput = createTerminalInput({
+    ps: async (pid) => {
+      looked.push(pid);
+      if (out === undefined) throw new Error('ps failed');
+      return out;
+    },
+    stat: (file) => { statted.push(file); return { atimeMs: 5 }; },
+  });
+  for (const [pid, none] of [[1, ''], [2, '??\n']]) {
+    out = none;
+    assert.equal(await lastInput(pid), 0);
+  }
+  out = undefined;
+  assert.equal(await lastInput(3), 0);
+  assert.deepEqual(statted, []);
+  out = 'ttys001\n';
+  assert.equal(await lastInput(3), 5, 'the failure was not cached');
+  out = 'ttys002\n';
+  await lastInput(3);
+  lastInput.keep([3]);
+  await lastInput(3);
+  lastInput.keep([]);
+  await lastInput(3);
+  assert.deepEqual(statted, ['/dev/ttys001', '/dev/ttys001', '/dev/ttys001', '/dev/ttys002']);
+  assert.deepEqual(looked, [1, 2, 3, 3, 3]);
+
+  const kept = [];
+  const s = await start({}, undefined, undefined, Object.assign(async () => 0, { keep: (pids) => kept.push(pids) }));
+  t.after(s.stop);
+  await s.deck();
+  assert.deepEqual(kept[0], [1], 'the server passes on the pids in the list');
 });
 
 test('Mac Deck: a tap runs only what the config file says', async (t) => {

@@ -73,15 +73,29 @@ function claudeAgents() {
   });
 }
 
+function psTty(pid) {
+  return new Promise((resolve, reject) => {
+    execFile('ps', ['-o', 'tty=', '-p', String(pid)], { timeout: 8000 }, (err, out) => (err ? reject(err) : resolve(out)));
+  });
+}
+
 // When a session's Terminal tab last got input. Claude asks Terminal to report focus, so a click on the window counts.
-const ttys = new Map();
-async function terminalInput(pid) {
-  if (!ttys.has(pid)) {
-    ttys.set(pid, await new Promise((resolve) => {
-      execFile('ps', ['-o', 'tty=', '-p', String(pid)], { timeout: 8000 }, (err, out) => resolve(err ? '' : out.trim()));
-    }));
+export function createTerminalInput({ ps = psTty, stat = fs.statSync } = {}) {
+  const ttys = new Map(); // pid -> tty
+  async function terminalInput(pid) {
+    let tty = ttys.get(pid);
+    if (!tty) {
+      tty = await ps(pid).then((out) => out.trim(), () => '');
+      if (tty) ttys.set(pid, tty); // a failed lookup is tried again
+    }
+    if (!/^tty\w+$/.test(tty)) return 0; // none, or '??': /dev/ itself must not pass for a keystroke
+    try { return stat(`/dev/${tty}`).atimeMs; } catch { return 0; }
   }
-  try { return fs.statSync(`/dev/${ttys.get(pid)}`).atimeMs; } catch { return 0; }
+  // Forgets processes that are gone: their pids get reused.
+  terminalInput.keep = (pids) => {
+    for (const pid of ttys.keys()) if (!pids.includes(pid)) ttys.delete(pid);
+  };
+  return terminalInput;
 }
 
 function pendingSummary(item) {
@@ -151,7 +165,7 @@ export function buildDecision(item, { behavior, answers, message }) {
   };
 }
 
-export function createServer({ home = HOME, claudeDir = CLAUDE_DIR, listAgents = claudeAgents, lastInput = terminalInput, sweepMs = 2000, voice = createVoice({ home }), sessions: control = createSessions({ home }), mac = createMac({ home }) } = {}) {
+export function createServer({ home = HOME, claudeDir = CLAUDE_DIR, listAgents = claudeAgents, lastInput = createTerminalInput(),sweepMs = 2000, voice = createVoice({ home }), sessions: control = createSessions({ home }), mac = createMac({ home }) } = {}) {
   const key = loadKey(home);
   const pending = new Map();
   const models = new Map(); // pid -> last known model: a chat that was just cleared does not name one yet
@@ -163,7 +177,11 @@ export function createServer({ home = HOME, claudeDir = CLAUDE_DIR, listAgents =
     if (Date.now() - agentsAt > 1500) {
       agentsAt = Date.now();
       const last = agentsNow;
-      agentsNow = listAgents().then((list) => (Array.isArray(list) ? list : last), (e) => {
+      agentsNow = listAgents().then((list) => {
+        if (!Array.isArray(list)) return last;
+        lastInput.keep?.(list.map((a) => a && a.pid));
+        return list;
+      }, (e) => {
         console.error('claude agents failed:', e.message);
         return last;
       });
