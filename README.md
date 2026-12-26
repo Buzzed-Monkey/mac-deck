@@ -3,7 +3,8 @@
 An old Android phone as a deck of buttons for your Mac: screenshots, sound, music, apps, folders, sites, lock and
 sleep. It also shows your Claude Code sessions, and lets you answer their questions and permission prompts.
 
-Needs Node 22+, `adb`, and a phone with USB debugging on. No dependencies, no build step.
+Needs Node 22+, `adb`, the Xcode command line tools (`swiftc`), and a phone with USB debugging on. Dictation,
+and only dictation, also needs macOS 26 or later. No dependencies, no build step.
 
     node deck.mjs install       # start at login, Claude status line + permission hook, keep phone awake on charge
     node deck.mjs open          # pair and open Mac Deck in Chrome on the phone

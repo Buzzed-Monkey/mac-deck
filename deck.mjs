@@ -189,16 +189,23 @@ function wifi() {
 const SEND_ID = 'com.mac-deck.send';
 const KEYS_ID = 'com.mac-deck.keys';
 
-function buildVoice() {
-  run('swiftc', ['-O', '-parse-as-library', '-o', transcriber(HOME), path.join(ROOT, 'transcribe.swift')], 120000);
+export function buildVoice(home = HOME, exec = run) {
+  try {
+    exec('swiftc', ['-O', '-parse-as-library', '-o', transcriber(home), path.join(ROOT, 'transcribe.swift')], 120000);
+  } catch (e) {
+    // Only dictation needs this one, so install carries on without it.
+    const lines = String(e.stderr || '').split('\n');
+    const reason = lines.find((l) => l.includes('error:')) || e.message.split('\n')[0];
+    console.log(`Dictation not available: needs macOS 26 or later (${reason})`);
+  }
   // Built only when missing: a rebuilt app has a new signature and would lose its macOS permission.
-  const app = sendApp(HOME);
+  const app = sendApp(home);
   if (fs.existsSync(app)) return;
-  run('osacompile', ['-l', 'JavaScript', '-o', app, path.join(ROOT, 'send-helper.js')]);
+  exec('osacompile', ['-l', 'JavaScript', '-o', app, path.join(ROOT, 'send-helper.js')]);
   const info = path.join(app, 'Contents', 'Info.plist');
-  run('plutil', ['-replace', 'CFBundleIdentifier', '-string', SEND_ID, info]);
-  run('plutil', ['-replace', 'LSUIElement', '-bool', 'true', info]);
-  run('codesign', ['--force', '--sign', '-', app]);
+  exec('plutil', ['-replace', 'CFBundleIdentifier', '-string', SEND_ID, info]);
+  exec('plutil', ['-replace', 'LSUIElement', '-bool', 'true', info]);
+  exec('codesign', ['--force', '--sign', '-', app]);
   console.log(`Built ${app}`);
 }
 

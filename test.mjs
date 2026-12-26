@@ -13,7 +13,7 @@ import { createVoice } from './voice.mjs';
 import { createMac, keyArgs } from './mac.mjs';
 import { createSessions } from './sessions.mjs';
 import { authorizedKey, writeWifi, wifiOn } from './wifi.mjs';
-import { installSettings, uninstallSettings, plist } from './deck.mjs';
+import { installSettings, uninstallSettings, plist, buildVoice } from './deck.mjs';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'deck-test-'));
@@ -276,6 +276,24 @@ test('dictation: a recording becomes text and leaves no file behind', async (t) 
   assert.equal((await post('en', 'not audio')).status, 400);
   assert.equal((await post('en', 'RIFFxxxx', { origin: 'http://evil' })).status, 403);
   assert.equal((await post('en', 'RIFFxxxx', { cookie: '' })).status, 401);
+});
+
+test('dictation: without its transcriber, the send helper is still built and the phone is told why', async (t) => {
+  const built = [];
+  const log = t.mock.method(console, 'log', () => {});
+  buildVoice(tmp(), (cmd) => {
+    built.push(cmd);
+    if (cmd === 'swiftc') throw Object.assign(new Error('Command failed'), { stderr: "x.swift:1:1: error: no SpeechAnalyzer\nx.swift:2:1: error: second\n" });
+  });
+  assert.deepEqual(built, ['swiftc', 'osacompile', 'plutil', 'plutil', 'codesign']);
+  assert.equal(log.mock.calls[0].arguments[0], 'Dictation not available: needs macOS 26 or later (x.swift:1:1: error: no SpeechAnalyzer)');
+
+  const s = await start({ status: 'idle' }, (home) => createVoice({ home }));
+  t.after(s.stop);
+  const res = await s.call('POST', '/api/voice?lang=en', {
+    headers: { ...s.cookie, origin: s.origin, 'content-type': 'audio/wav' }, body: 'RIFFxxxx' });
+  assert.equal(res.status, 200);
+  assert.match(res.body.error, /macOS 26/);
 });
 
 test('dictation: text goes to the tab only when Claude is there and not asking', async (t) => {

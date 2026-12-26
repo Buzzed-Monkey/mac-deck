@@ -43,7 +43,15 @@ export function createVoice({ home, launch = launchHelper(home), ps = psOf, reco
     }
   }
 
-  const transcribe = (wav, lang) => withFile(wav, async (file) => (await recognise(LOCALES[lang], file)).trim());
+  const transcribe = (wav, lang) => withFile(wav, async (file) => {
+    try {
+      return { text: (await recognise(LOCALES[lang], file)).trim() };
+    } catch (e) {
+      // install leaves the transcriber out when it cannot compile it.
+      if (e.code === 'ENOENT') return { error: 'Dictation not available: needs macOS 26 or later.' };
+      throw e;
+    }
+  });
 
   // action: 'send', 'model' (confirms Claude's question about switching) or 'mode' (text is the mode, empty to read it).
   async function send(sessionId, pid, text, action = 'send') {
