@@ -301,7 +301,7 @@ export function createServer({ home = HOME, claudeDir = CLAUDE_DIR, listAgents =
     const wav = await phonePost(req, res, 'audio/wav', (b) => b);
     if (!wav) return;
     if (!Object.hasOwn(LOCALES, lang) || wav.toString('latin1', 0, 4) !== 'RIFF') return reply(res, 400, { error: 'bad recording' });
-    return reply(res, 200, { text: await voice.transcribe(wav, lang) });
+    return reply(res, 200, await voice.transcribe(wav, lang));
   }
 
   async function send(req, res) {
