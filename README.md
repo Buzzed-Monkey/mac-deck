@@ -106,7 +106,10 @@ With ConnectBot closed and the cable in, `deck.mjs open` sets up USB by hand.
 - Reduced-motion settings are honoured from Chrome 74; older phones always animate.
 
 Settings: `DECK_PORT` (4747), `DECK_HOME` (~/.mac-deck), `CLAUDE_CONFIG_DIR` (~/.claude),
-`DECK_NO_ADB=1` to run the server without touching the phone.
+`DECK_NO_ADB=1` to run the server without touching the phone. `install` captures the ones that are set for the
+login server; to change them, run `install` again with the new values. The hook and status line do not get that copy:
+export `DECK_PORT` and `DECK_HOME` in the shell that runs Claude. Keep your settings exported for other `deck.mjs`
+commands too.
 
 ## License
 

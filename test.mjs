@@ -13,7 +13,7 @@ import { createVoice } from './voice.mjs';
 import { createMac, keyArgs } from './mac.mjs';
 import { createSessions } from './sessions.mjs';
 import { authorizedKey, writeWifi, wifiOn } from './wifi.mjs';
-import { installSettings, uninstallSettings } from './deck.mjs';
+import { installSettings, uninstallSettings, plist } from './deck.mjs';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'deck-test-'));
@@ -422,6 +422,25 @@ test('uninstall keeps later edits; a foreign status line stops install; no file 
   fs.writeFileSync(file, foreign);
   assert.throws(() => installSettings(file, home), /different statusLine/);
   assert.equal(fs.readFileSync(file, 'utf8'), foreign);
+});
+
+test('the login server keeps the settings set at install, and sshd gets none', (t) => {
+  const names = ['DECK_PORT', 'DECK_HOME', 'CLAUDE_CONFIG_DIR', 'DECK_NO_ADB'];
+  const before = names.map((k) => [k, process.env[k]]);
+  t.after(() => {
+    for (const [k, v] of before) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  });
+  const env = (label) => plist(label, ['x'], 'x.log').match(/<key>EnvironmentVariables<\/key>\s*<dict>(.*)<\/dict>/)[1];
+  for (const k of names) delete process.env[k];
+  const bare = env('com.mac-deck');
+  assert.match(bare, /^<key>PATH<\/key><string>[^<]+<\/string>$/);
+  Object.assign(process.env, { DECK_PORT: '5000', DECK_HOME: '/x/a&b', CLAUDE_CONFIG_DIR: '/x/<c>', DECK_NO_ADB: '1' });
+  assert.equal(env('com.mac-deck'), `${bare}<key>DECK_PORT</key><string>5000</string><key>DECK_HOME</key><string>/x/a&amp;b</string>`
+    + '<key>CLAUDE_CONFIG_DIR</key><string>/x/&lt;c&gt;</string><key>DECK_NO_ADB</key><string>1</string>');
+  assert.equal(env('com.mac-deck.ssh'), bare);
 });
 
 // The phone runs Chrome 56, and a modern test browser would not notice these.
