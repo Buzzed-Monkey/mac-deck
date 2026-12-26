@@ -679,12 +679,13 @@ test('Mac Deck: a tap runs only what the config file says', async (t) => {
   const configFile = path.join(tmp(), 'c.json');
   fs.writeFileSync(configFile, line({
     snip: [{ label: 'Snip', run: { app: 'Screenshot' } }], apps: ['Notes'],
-    buttons: [{ label: 'Site', run: { open: 'https://x.test' } }, { label: 'Odd', run: { open: '-a Calculator' } }, { label: 'Copy', run: { keys: 'cmd+c' } }],
+    buttons: [{ label: 'Site', run: { open: 'https://x.test' } }, { label: 'Odd', run: { app: 'Missing' } }, { label: 'Copy', run: { keys: 'cmd+c' } }],
   }));
   let access = 'no-access';
   const s = await start({}, undefined, undefined, undefined, (home) => createMac({ home, configFile, exec: async (cmd, args) => {
     if (cmd === 'shortcuts') return 'Mine\n';
     if (args[1] === 'get volume settings') return 'output volume:40, input volume:0, alert volume:100, output muted:false\n';
+    if (args.includes('Missing')) throw new Error('no such app');
     ran.push([cmd, ...args]);
     if (args.includes('keys')) fs.writeFileSync(args.at(-1), access);
     return '';
@@ -719,11 +720,40 @@ test('Mac Deck: a tap runs only what the config file says', async (t) => {
   assert.throws(() => keyArgs('cmd+q'));
 });
 
-test('Mac Deck: the buttons in mac-deck.json are complete', () => {
-  const c = JSON.parse(fs.readFileSync(path.join(root, 'mac-deck.json'), 'utf8'));
-  const icons = fs.readFileSync(path.join(root, 'public', 'mac', 'app.js'), 'utf8');
-  for (const b of [...c.snip, ...c.buttons]) {
-    assert.ok(icons.includes(`\n  ${b.icon}: '`), b.label);
-    if (b.run.keys) keyArgs(b.run.keys);
+test('Mac Deck: a mistake in the config file is named, for the page and for a tap', async () => {
+  const configFile = path.join(tmp(), 'mac-deck.json');
+  const mac = createMac({ home: tmp(), configFile, exec: async () => assert.fail('nothing may run') });
+  const quiet = createMac({ home: tmp(), configFile, exec: async () => '' });
+  const button = (run) => line({ buttons: [{ label: 'A', run }] });
+  for (const [text, problem] of [
+    ['{\n  "apps": [\n    "Notes",\n  ]\n}\n', 'not valid JSON near line 4'],
+    ['{\n  "apps": [],\n}\n', 'not valid JSON near line 3'],
+    ['null', 'must hold an object'],
+    [line({ apps: 'Notes' }), 'apps must be a list'],
+    [line({ snip: [{ run: { app: 'x' } }] }), 'snip entry 1 has no label'],
+    [line({ apps: ['Notes', 'Notes'] }), 'apps has two "Notes"'],
+    [line({ buttons: [{ label: 'Copy', run: { keys: 'cmd+c' } }, { label: 'Copy', run: { keys: 'cmd+v' } }] }), 'buttons has two "Copy"'],
+    [button(undefined), 'buttons "A" needs one run action: app, open, project, keys, do'],
+    [button({ app: 'x', do: 'lock' }), 'buttons "A" needs one run action: app, open, project, keys, do'],
+    [button({ shell: 'x' }), 'buttons "A" needs one run action: app, open, project, keys, do'],
+    [button({ app: 1 }), 'buttons "A": app must be text'],
+    [button({ keys: 'cmd+q' }), 'buttons "A": unknown keys: cmd+q'],
+    [button({ open: '-a Calculator' }), 'buttons "A": open must start with http://, https://, ~/ or /'],
+    [button({ do: 'restart' }), 'buttons "A": do must be lock or sleep'],
+  ]) {
+    fs.writeFileSync(configFile, text);
+    const error = `mac-deck.json: ${problem}`;
+    assert.deepEqual(await quiet.state(), { error });
+    assert.deepEqual(await mac.tap('buttons/A'), { error });
   }
+  fs.rmSync(configFile);
+  assert.deepEqual(await quiet.state(), { error: 'mac-deck.json: cannot be read' });
+});
+
+test('Mac Deck: the buttons in mac-deck.json are complete', async () => {
+  const configFile = path.join(root, 'mac-deck.json');
+  assert.equal((await createMac({ home: tmp(), configFile, exec: async () => '' }).state()).error, undefined);
+  const c = JSON.parse(fs.readFileSync(configFile, 'utf8'));
+  const icons = fs.readFileSync(path.join(root, 'public', 'mac', 'app.js'), 'utf8');
+  for (const b of [...c.snip, ...c.buttons]) assert.ok(icons.includes(`\n  ${b.icon}: '`), b.label);
 });
