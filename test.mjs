@@ -527,6 +527,57 @@ test('Claude page: keeps polling when the link drops after "Not paired"', async 
   assert.equal(page.byId('view').firstChild.className, 'deck');
 });
 
+test('Mac Deck page: the sheet holds the focus, and the sound toggles name their state', () => {
+  const element = () => {
+    const node = {
+      childNodes: [],
+      attributes: {},
+      style: {},
+      classList: { toggle() {} },
+      get firstChild() { return node.childNodes[0]; },
+      appendChild(child) { node.childNodes.push(child); },
+      replaceChild(child, old) { node.childNodes[node.childNodes.indexOf(old)] = child; },
+      setAttribute(name, value) { node.attributes[name] = value; },
+      focus() { document.activeElement = node; },
+    };
+    return node;
+  };
+  const ids = {};
+  const document = {
+    getElementById: (id) => ids[id] || (ids[id] = element()),
+    createElement: element,
+    createElementNS: element,
+    addEventListener() {},
+  };
+  const context = vm.createContext({ document, fetch: () => new Promise(() => {}), setTimeout() {} });
+  vm.runInContext(fs.readFileSync(path.join(root, 'public', 'mac', 'app.js'), 'utf8'), context);
+
+  const opener = element();
+  opener.focus();
+  context.ask('Sleep?', 'The Mac will sleep.', 'Sleep', () => assert.fail('cancelled, so nothing runs'));
+  const [top, no] = ids.sheet.childNodes[0].childNodes;
+  const [head, , yes] = top.childNodes;
+  const key = (name) => document.onkeydown({ key: name, preventDefault() {} });
+  assert.equal(head.id, 'sheet-title');
+  assert.equal(document.activeElement, no);
+  key('Tab');
+  assert.equal(document.activeElement, yes);
+  key('Tab');
+  assert.equal(document.activeElement, no);
+  key('Escape');
+  assert.equal(ids.sheet.hidden, true);
+  assert.equal(document.activeElement, opener);
+  assert.equal(document.onkeydown, null);
+
+  const sound = context.soundCard();
+  const rounds = sound.card.childNodes[1].childNodes;
+  const labels = () => [rounds[0], rounds[4]].map((b) => b.attributes['aria-label']);
+  sound.draw({ volume: 40, muted: true, micOff: true });
+  assert.deepEqual(labels(), ['Unmute sound', 'Turn the microphone on']);
+  sound.draw({ volume: 40, muted: false, micOff: false });
+  assert.deepEqual(labels(), ['Mute sound', 'Mute microphone']);
+});
+
 test('wifi key: only a bare public key is accepted, and it is locked to the dashboard', () => {
   const body = Buffer.concat([Buffer.from([0, 0, 0, 11]), Buffer.from('ssh-ed25519'), Buffer.from([0, 0, 0, 32]), Buffer.alloc(32, 7)]).toString('base64');
   const good = `ssh-ed25519 ${body}`;

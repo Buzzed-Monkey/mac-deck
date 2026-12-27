@@ -91,15 +91,30 @@ async function tap(id, value) {
 
 // iOS action sheet: one action, one way out.
 function ask(title, note, label, go) {
-  const close = () => { sheet.hidden = true; };
+  const opener = document.activeElement;
+  const close = () => {
+    sheet.hidden = true;
+    document.onkeydown = null;
+    if (opener) opener.focus();
+  };
+  const head = el('h3', '', title);
+  head.id = 'sheet-title';
   const yes = el('button', 'sheet-go', label);
   const no = el('button', 'sheet-no', 'Cancel');
   yes.onclick = () => { close(); go(); };
   no.onclick = close;
   sheet.textContent = '';
   sheet.onclick = (e) => { if (e.target === sheet) close(); };
-  add(sheet, add(el('div', 'sheet-box'), add(el('div', 'sheet-top'), el('h3', '', title), el('p', '', note), yes), no));
+  add(sheet, add(el('div', 'sheet-box'), add(el('div', 'sheet-top'), head, el('p', '', note), yes), no));
   sheet.hidden = false;
+  no.focus();
+  // No inert in Chrome 56: Tab is kept on the two buttons by hand.
+  document.onkeydown = (e) => {
+    if (e.key !== 'Escape' && e.key !== 'Tab') return;
+    e.preventDefault();
+    if (e.key === 'Escape') close();
+    else (document.activeElement === no ? yes : no).focus();
+  };
 }
 
 function press(node, b) {
@@ -149,6 +164,7 @@ function soundCard() {
     range.disabled = s.volume === null;
     card.classList.toggle('muted', s.muted);
     mute.classList.toggle('on', s.muted);
+    mute.setAttribute('aria-label', s.muted ? 'Unmute sound' : 'Mute sound');
     mic.classList.toggle('on', s.micOff);
     mic.replaceChild(icon(s.micOff ? 'micoff' : 'mic'), mic.firstChild);
     mic.setAttribute('aria-label', s.micOff ? 'Turn the microphone on' : 'Mute microphone');
@@ -210,7 +226,8 @@ async function load() {
   return sound.draw(s);
 }
 
-// A tap leaves no focus ring; the keyboard keeps its own (detail is 0).
-document.addEventListener('click', (e) => { if (e.detail && document.activeElement) document.activeElement.blur(); });
+// A tap leaves no focus ring; the keyboard keeps its own.
+document.addEventListener('pointerdown', () => document.body.classList.add('pointer'));
+document.addEventListener('keydown', () => document.body.classList.remove('pointer'));
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') load(); });
 load();
