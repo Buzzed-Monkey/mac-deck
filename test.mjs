@@ -405,6 +405,59 @@ test('status line saves limits for a valid id only and always prints', () => {
   assert.deepEqual(fs.readdirSync(path.join(home, 'status')), ['s1.json']);
 });
 
+function statusFiles(names, days) {
+  const home = tmp();
+  const dir = path.join(home, 'status');
+  fs.mkdirSync(dir);
+  const then = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+  const add = (name, at = then) => {
+    fs.writeFileSync(path.join(dir, name), '{}');
+    fs.utimesSync(path.join(dir, name), at, at);
+  };
+  for (const name of names) add(name);
+  return { home, add, left: () => fs.readdirSync(dir).sort() };
+}
+
+test('old status files are removed, except those of listed sessions and anything outside status/', () => {
+  const s = statusFiles(['old.json', 'old.json.12.tmp', 'live.json', 'live.json.12.tmp', 'old.txt'], 31);
+  s.add('week.json', new Date(Date.now() - 8 * 24 * 60 * 60 * 1000));
+  const outside = path.join(s.home, 'outside.json');
+  fs.writeFileSync(outside, '{}');
+  fs.utimesSync(outside, new Date(0), new Date(0));
+  data.pruneStatuses(s.home, ['live']);
+  assert.deepEqual(s.left(), ['live.json', 'live.json.12.tmp', 'old.txt', 'week.json']);
+  assert.equal(fs.existsSync(outside), true);
+  data.pruneStatuses(tmp(), []); // no status/ yet
+});
+
+test('the server prunes status files at startup and daily, but not without the agents list', async (t) => {
+  const daily = [];
+  t.mock.method(globalThis, 'setInterval', (fn, ms) => {
+    if (ms === 24 * 60 * 60 * 1000) daily.push(fn);
+    return { unref() {} };
+  });
+  const log = t.mock.method(console, 'error', () => {});
+  const settle = () => new Promise((r) => setImmediate(r));
+  const s = statusFiles(['old.json', 'live.json'], 31);
+  let broken = true;
+  const server = createServer({ home: s.home, claudeDir: tmp(), listAgents: async () => {
+    if (broken) throw new Error('no claude');
+    return [{ sessionId: 'live' }];
+  } });
+  t.after(() => server.close());
+  await settle();
+  assert.deepEqual(s.left(), ['live.json', 'old.json']);
+  assert.equal(log.mock.callCount(), 1);
+  broken = false;
+  daily[0]();
+  await settle();
+  assert.deepEqual(s.left(), ['live.json']);
+  const again = createServer({ home: s.home, claudeDir: tmp(), listAgents: async () => [] });
+  t.after(() => again.close());
+  await settle();
+  assert.deepEqual(s.left(), []);
+});
+
 test('install then uninstall restores settings.json byte for byte', () => {
   const dir = tmp();
   const file = path.join(dir, 'settings.json');

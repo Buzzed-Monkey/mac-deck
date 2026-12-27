@@ -273,6 +273,22 @@ export function selectLimits(statuses, now) {
   return { fiveHour: pick('five_hour'), sevenDay: pick('seven_day'), asOf };
 }
 
+const STALE_MS = 30 * 24 * 60 * 60 * 1000; // well past the 7-day limit window
+
+// Removes old status files and leftover .tmp files, except those of the session ids in `keep`.
+export function pruneStatuses(home, keep, now = Date.now()) {
+  const dir = path.join(home, 'status');
+  let names;
+  try { names = fs.readdirSync(dir); } catch { return; }
+  for (const name of names) {
+    if (!/\.(json|tmp)$/.test(name) || keep.includes(name.split('.')[0])) continue;
+    const file = path.join(dir, name);
+    try {
+      if (now - fs.lstatSync(file).mtimeMs > STALE_MS) fs.unlinkSync(file);
+    } catch { /* gone already, or not a file */ }
+  }
+}
+
 export function readStatuses(home) {
   const dir = path.join(home, 'status');
   const out = new Map();
