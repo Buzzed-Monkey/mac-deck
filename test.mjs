@@ -8,7 +8,7 @@ import vm from 'node:vm';
 import { execFile, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import * as data from './claude-data.mjs';
-import { createServer, createTerminalInput, usbSerial } from './server.mjs';
+import { createServer, createTerminalInput, usbSerial, linkPhone } from './server.mjs';
 import { createVoice } from './voice.mjs';
 import { createMac, keyArgs } from './mac.mjs';
 import { createSessions } from './sessions.mjs';
@@ -578,9 +578,14 @@ test('Mac Deck page: the sheet holds the focus, and the sound toggles name their
   assert.deepEqual(labels(), ['Mute sound', 'Mute microphone']);
 });
 
-test('wifi key: only a bare public key is accepted, and it is locked to the dashboard', () => {
+const phoneKey = () => {
   const body = Buffer.concat([Buffer.from([0, 0, 0, 11]), Buffer.from('ssh-ed25519'), Buffer.from([0, 0, 0, 32]), Buffer.alloc(32, 7)]).toString('base64');
-  const good = `ssh-ed25519 ${body}`;
+  return `ssh-ed25519 ${body}`;
+};
+const wifiSetup = (home) => writeWifi({ home, address: '192.0.2.7', cidr: '192.0.2.0/24', user: 'deck', port: 4747, publicKey: phoneKey() });
+
+test('wifi key: only a bare public key is accepted, and it is locked to the dashboard', () => {
+  const good = phoneKey();
   assert.equal(authorizedKey(`${good} me@phone\n`, '192.0.2.0/24', 4747),
     `from="192.0.2.0/24",restrict,port-forwarding,permitopen="localhost:4747",permitopen="127.0.0.1:4747" ${good} mac-deck-phone\n`);
   const home = tmp();
@@ -588,6 +593,65 @@ test('wifi key: only a bare public key is accepted, and it is locked to the dash
     assert.throws(() => writeWifi({ home, address: '1.2.3.4', cidr: '1.2.3.0/24', user: 'u', port: 1, publicKey: bad }), /public key/);
   }
   assert.equal(wifiOn(home), false);
+});
+
+test('wifi sshd: key only, one user and address, nothing but the dashboard port, private files', () => {
+  const home = tmp();
+  const config = wifiSetup(home);
+  const lines = fs.readFileSync(config, 'utf8').split('\n');
+  // sshd takes the first value of a keyword, so each must appear exactly once.
+  for (const [name, value] of [
+    ['PasswordAuthentication', 'no'], ['KbdInteractiveAuthentication', 'no'], ['AllowUsers', 'deck'],
+    ['ListenAddress', '192.0.2.7'], ['PermitOpen', 'localhost:4747 127.0.0.1:4747'], ['PermitListen', 'none'],
+    ['PermitTTY', 'no'], ['ForceCommand', '/usr/bin/false'],
+  ]) {
+    assert.deepEqual(lines.filter((l) => l.split(/[\s=]/)[0].toLowerCase() === name.toLowerCase()), [`${name} ${value}`]);
+  }
+  assert.equal(lines.some((l) => /^\s*(match|include)\b/i.test(l)), false, 'nothing may override these');
+  for (const file of [config, path.join(path.dirname(config), 'authorized_keys')]) {
+    assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  }
+});
+
+const sshTools = ['/usr/sbin/sshd', '/usr/bin/ssh-keygen'];
+
+test('wifi sshd: the real sshd accepts the config', { skip: !sshTools.every((f) => fs.existsSync(f)) && 'needs sshd and ssh-keygen' }, () => {
+  const [sshd, keygen] = sshTools;
+  const config = wifiSetup(tmp());
+  execFileSync(keygen, ['-q', '-t', 'ed25519', '-N', '', '-f', path.join(path.dirname(config), 'host_key')], { stdio: 'pipe' });
+  execFileSync(sshd, ['-t', '-f', config], { stdio: 'pipe' });
+});
+
+test('phone link: adb reverse only without Wi-Fi, and a repeated error is logged once', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const log = t.mock.method(console, 'error', () => {});
+  const settle = () => new Promise((r) => setImmediate(r));
+  const next = async () => {
+    t.mock.timers.tick(10000);
+    await settle();
+  };
+  const ran = [];
+  let wifi = true;
+  let broken = false;
+  linkPhone(4747, async (args) => {
+    ran.push(args.join(' '));
+    if (broken) throw new Error('adb failed');
+    return 'List of devices attached\n192.0.2.4:5555\tdevice\nBBB\tdevice\n';
+  }, () => wifi);
+  await settle();
+  await next();
+  assert.deepEqual(ran, []);
+
+  wifi = false;
+  await next();
+  assert.deepEqual(ran, ['devices', '-s BBB reverse tcp:4747 tcp:4747']);
+
+  broken = true;
+  await next();
+  await next();
+  assert.equal(ran.length, 4, 'it keeps trying');
+  // Node may print its own warning about mock timers through console.error too.
+  assert.deepEqual(log.mock.calls.map((c) => c.arguments).filter(([first]) => first === 'phone link:'), [['phone link:', 'adb failed']]);
 });
 
 test('Terminal helper: switches mode by what the screen shows, keeps a draft, confirms a model switch', () => {
