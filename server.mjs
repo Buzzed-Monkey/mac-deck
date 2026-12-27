@@ -220,6 +220,16 @@ export function createServer({ home = HOME, claudeDir = CLAUDE_DIR, listAgents =
   const sweeper = setInterval(() => sweep().catch((e) => console.error('sweep:', e)), sweepMs);
   sweeper.unref();
 
+  // Every session leaves a status file, and each /api/deck reads them all. Without a list, nothing is removed.
+  async function prune() {
+    const list = await listAgents();
+    data.pruneStatuses(home, list.map((a) => String((a && (a.sessionId || a.id)) || '')));
+  }
+  const tidy = () => prune().catch((e) => console.error('prune:', e.message));
+  tidy();
+  const tidier = setInterval(tidy, 24 * 60 * 60 * 1000);
+  tidier.unref();
+
   const publicPending = () => [...pending.values()].map(({ res, cwd, misses, agentId, ...item }) => item);
 
   // Finished and not looked at since. The key that stopped Claude comes just before the end, so allow for that.
@@ -485,7 +495,10 @@ export function createServer({ home = HOME, claudeDir = CLAUDE_DIR, listAgents =
       if (!res.headersSent) reply(res, 500, { error: 'server error' });
     });
   });
-  server.on('close', () => clearInterval(sweeper));
+  server.on('close', () => {
+    clearInterval(sweeper);
+    clearInterval(tidier);
+  });
   return server;
 }
 
