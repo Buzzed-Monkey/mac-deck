@@ -31,7 +31,7 @@ export const cleanText = (text) => text.replace(/\r\n?/g, '\n').replace(/[\u0000
 export function createVoice({ home, launch = launchHelper(home), ps = psOf, recognise = runTranscriber(home), waitMs = 20000 }) {
   const dir = path.join(home, 'voice');
   fs.rmSync(dir, { recursive: true, force: true }); // left by a crash
-  const sending = new Map(); // sessionId -> message file
+  const sending = new Map(); // sessionId -> { file, cancelled }
 
   async function withFile(content, use) {
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -56,13 +56,16 @@ export function createVoice({ home, launch = launchHelper(home), ps = psOf, reco
   // action: 'send', 'model' (confirms Claude's question about switching) or 'mode' (text is the mode, empty to read it).
   async function send(sessionId, pid, text, action = 'send') {
     if (sending.has(sessionId)) return { error: 'Still sending the last message.' };
-    const [tty, stat] = pid ? (await ps(pid)).trim().split(/\s+/) : [];
-    if (!/^ttys\d+$/.test(tty)) return { error: MESSAGES['no-tab'] };
-    // "+" is the foreground program. Without it a shell has the tab, and would run the text as a command.
-    if (!stat.includes('+')) return { error: 'Not sent: Claude is suspended in that tab.' };
-    return withFile(text, async (file) => {
-      sending.set(sessionId, file);
-      try {
+    const job = {};
+    sending.set(sessionId, job); // before any await, so that cancel and a second send find it
+    try {
+      const [tty, stat] = pid ? (await ps(pid)).trim().split(/\s+/) : [];
+      if (job.cancelled) return { error: MESSAGES.cancelled };
+      if (!/^ttys\d+$/.test(tty)) return { error: MESSAGES['no-tab'] };
+      // "+" is the foreground program. Without it a shell has the tab, and would run the text as a command.
+      if (!stat.includes('+')) return { error: 'Not sent: Claude is suspended in that tab.' };
+      return await withFile(text, async (file) => {
+        job.file = file;
         await launch([`/dev/${tty}`, file, action]);
         for (const end = Date.now() + waitMs; Date.now() < end;) {
           let state = '';
@@ -72,12 +75,17 @@ export function createVoice({ home, launch = launchHelper(home), ps = psOf, reco
           await new Promise((r) => setTimeout(r, 40));
         }
         return { error: 'Not sent. Look for a permission window on the Mac, allow it, then send again.' };
-      } finally {
-        sending.delete(sessionId);
-      }
-    });
+      });
+    } finally {
+      sending.delete(sessionId);
+    }
   }
 
-  const cancel = (sessionId) => { if (sending.has(sessionId)) fs.rmSync(sending.get(sessionId), { force: true }); };
+  const cancel = (sessionId) => {
+    const job = sending.get(sessionId);
+    if (!job) return;
+    job.cancelled = true; // not launched yet
+    if (job.file) fs.rmSync(job.file, { force: true }); // launched: the helper types nothing without it
+  };
   return { transcribe, send, cancel };
 }

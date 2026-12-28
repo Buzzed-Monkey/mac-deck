@@ -325,6 +325,43 @@ test('dictation: text goes to the tab only when Claude is there and not asking',
   assert.equal(sent.length, 1);
 });
 
+test('dictation: a session is taken from the start of a send, while ps still runs', async () => {
+  const asked = [];
+  const launched = [];
+  const voice = createVoice({ home: tmp(), ps: () => new Promise((resolve, reject) => asked.push({ resolve, reject })), launch: async ([, file, action]) => {
+    launched.push(action);
+    fs.writeFileSync(`${file}.status`, 'done');
+  } });
+  const send = (action) => voice.send('s1', 1, 'x', action);
+  const answer = (out) => asked.at(-1).resolve(out);
+
+  for (const action of ['send', 'model', 'mode']) {
+    const cancelled = send(action);
+    voice.cancel('s1');
+    answer('ttys001 S+\n');
+    assert.match((await cancelled).error, /asked/);
+  }
+  assert.deepEqual(launched, []);
+
+  const first = send('send');
+  assert.match((await send('mode')).error, /Still sending/);
+  answer('ttys001 S+\n');
+  assert.deepEqual(await first, { ok: true });
+  assert.deepEqual(launched, ['send']);
+
+  const failed = send('send');
+  asked.at(-1).reject(new Error('ps failed'));
+  await assert.rejects(failed, /ps failed/);
+  for (const out of ['?? S\n', 'ttys001 T\n']) {
+    const refused = send('send');
+    answer(out);
+    assert.match((await refused).error, /Terminal|suspended/);
+  }
+  const later = send('send');
+  answer('ttys001 S+\n');
+  assert.deepEqual(await later, { ok: true });
+});
+
 test('sessions start only in trusted folders, and a folder name cannot run a command', async (t) => {
   const root = tmp();
   const odd = path.join(root, "it's $(touch pwned)");
