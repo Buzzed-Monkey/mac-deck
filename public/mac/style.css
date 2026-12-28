@@ -43,6 +43,8 @@ input[type=range]:focus { outline: 2px solid var(--blue); outline-offset: 4px; }
 .grid { display: flex; flex-wrap: wrap; padding: 12px 6px 4px; }
 .app { flex: 0 0 25%; width: 25%; min-width: 0; display: flex; flex-direction: column; align-items: center; padding: 0 2px 12px; transition: transform .12s, opacity .12s; }
 .app img { width: 66px; height: 66px; }
+a.app { position: relative; }
+.badge { position: absolute; top: 0; left: 50%; margin-left: 13px; min-width: 22px; height: 22px; padding: 0 6px; border-radius: 11px; background: #ff3b30; font-size: 13px; line-height: 22px; text-align: center; }
 /* Mac icons have a margin built in; ours does not. */
 .app img.own { width: 54px; height: 54px; margin: 6px; border-radius: 13px; }
 .app span { max-width: 100%; margin-top: 2px; font-size: 12px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }

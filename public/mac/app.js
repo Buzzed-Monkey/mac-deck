@@ -7,6 +7,11 @@ const sheet = document.getElementById('sheet');
 let toastTimer = null;
 let shown = ''; // the buttons on screen, to rebuild only when the list changes
 let sound = null; // { draw(state) }
+let sessions = null; // { link, badge }, the Sessions tile
+let need = 0; // the number on its badge
+let known = 0; // from the last good answer, so that a lost link does not vibrate again
+let polling = false;
+let pollTimer = null;
 
 // 24x24 line icons.
 const ICONS = {
@@ -178,6 +183,36 @@ function appTile(label, src, node) {
   return add(node, img, el('span', '', label));
 }
 
+function showNeed(n) {
+  need = n;
+  if (!sessions) return;
+  sessions.badge.textContent = n;
+  sessions.badge.hidden = !n;
+  sessions.link.setAttribute('aria-label', n ? 'Sessions, ' + n + (n === 1 ? ' needs you' : ' need you') : 'Sessions');
+}
+
+// One request at a time: the next is only planned once this one has ended.
+async function poll() {
+  if (polling || document.visibilityState !== 'visible') return;
+  clearTimeout(pollTimer);
+  polling = true;
+  // No AbortController in Chrome 56: a slow request loses the badge, but is still waited for.
+  const slow = setTimeout(() => showNeed(0), 8000);
+  try {
+    const res = await fetch('/api/deck', { credentials: 'same-origin', cache: 'no-store' });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const n = (await res.json()).sessions.filter((s) => s.state === 'needs_you').length;
+    if (n > known && navigator.vibrate) navigator.vibrate(200);
+    known = n;
+    showNeed(n);
+  } catch (e) {
+    showNeed(0);
+  }
+  clearTimeout(slow);
+  polling = false;
+  pollTimer = setTimeout(poll, 4000);
+}
+
 function build(s) {
   view.textContent = '';
   const left = el('div', 'side');
@@ -193,6 +228,9 @@ function build(s) {
   deck.href = '/claude';
   add(apps, appTile('Sessions', '/icon.png', deck));
   deck.firstChild.className = 'own';
+  sessions = { link: deck, badge: el('b', 'badge') };
+  add(deck, sessions.badge);
+  showNeed(need);
   s.apps.forEach((b) => add(apps, press(appTile(b.label.replace(/^Microsoft |^Visual Studio /, '').replace(/^Code$/, 'VS Code'), '/api/mac/icon?app=' + encodeURIComponent(b.label), el('button', 'app')), b)));
   const tools = el('section', 'card grid');
   s.buttons.forEach((b) => add(tools, press(add(el('button', 'app'), add(el('i', b.color), icon(b.icon)), el('span', '', b.label)), b)));
@@ -229,5 +267,10 @@ async function load() {
 // A tap leaves no focus ring; the keyboard keeps its own.
 document.addEventListener('pointerdown', () => document.body.classList.add('pointer'));
 document.addEventListener('keydown', () => document.body.classList.remove('pointer'));
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') load(); });
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible') return;
+  load();
+  poll();
+});
 load();
+poll();

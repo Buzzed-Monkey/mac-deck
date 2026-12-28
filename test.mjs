@@ -668,6 +668,70 @@ test('Mac Deck page: the sheet holds the focus, and the sound toggles name their
   assert.deepEqual(labels(), ['Mute sound', 'Mute microphone']);
 });
 
+test('Mac Deck page: the Sessions tile counts the sessions that need you', async () => {
+  const element = () => {
+    const node = {
+      childNodes: [],
+      attributes: {},
+      style: {},
+      classList: { toggle() {} },
+      get firstChild() { return node.childNodes[0]; },
+      appendChild(child) { node.childNodes.push(child); },
+      replaceChild(child, old) { node.childNodes[node.childNodes.indexOf(old)] = child; },
+      setAttribute(name, value) { node.attributes[name] = value; },
+    };
+    return node;
+  };
+  const ids = {};
+  const document = {
+    visibilityState: 'visible',
+    getElementById: (id) => ids[id] || (ids[id] = element()),
+    createElement: element,
+    createElementNS: element,
+    addEventListener() {},
+  };
+  const state = { snip: [], apps: [], buttons: [], shortcuts: [], volume: 40, muted: false, micOff: false };
+  let need = 0;
+  let online = true;
+  let asked = 0;
+  const buzzed = [];
+  const fetch = async (url) => {
+    if (url === '/api/mac') return { status: 200, json: async () => state };
+    asked += 1;
+    if (!online) throw new Error('offline');
+    const sessions = [{ state: 'working' }].concat(Array(need).fill({ state: 'needs_you' }));
+    return { ok: true, json: async () => ({ sessions }) };
+  };
+  const context = vm.createContext({ document, fetch, navigator: { vibrate: (ms) => buzzed.push(ms) }, setTimeout() {}, clearTimeout() {} });
+  vm.runInContext(fs.readFileSync(path.join(root, 'public', 'mac', 'app.js'), 'utf8'), context);
+  await new Promise((r) => setImmediate(r)); // the load and the poll made at start
+
+  const shows = () => {
+    const [, apps] = ids.view.childNodes[ids.view.childNodes.length - 1].childNodes;
+    const link = apps.childNodes[0];
+    const badge = link.childNodes[2];
+    return [badge.hidden ? null : badge.textContent, link.attributes['aria-label']];
+  };
+  assert.deepEqual(shows(), [null, 'Sessions']);
+  need = 2;
+  const first = context.poll();
+  await context.poll();
+  await first;
+  assert.equal(asked, 2, 'no second request while one is in flight');
+  assert.deepEqual(shows(), [2, 'Sessions, 2 need you']);
+  context.build(state);
+  assert.deepEqual(shows(), [2, 'Sessions, 2 need you']);
+  online = false;
+  await context.poll();
+  assert.deepEqual(shows(), [null, 'Sessions']);
+  online = true;
+  await context.poll();
+  assert.equal(buzzed.length, 1, 'once per rise, not again after a lost link');
+  document.visibilityState = 'hidden';
+  await context.poll();
+  assert.equal(asked, 4);
+});
+
 const phoneKey = () => {
   const body = Buffer.concat([Buffer.from([0, 0, 0, 11]), Buffer.from('ssh-ed25519'), Buffer.from([0, 0, 0, 32]), Buffer.alloc(32, 7)]).toString('base64');
   return `ssh-ed25519 ${body}`;
