@@ -12,7 +12,7 @@ import { createServer, createTerminalInput, usbSerial, linkPhone } from './serve
 import { createVoice } from './voice.mjs';
 import { createMac, keyArgs } from './mac.mjs';
 import { createSessions } from './sessions.mjs';
-import { authorizedKey, writeWifi, wifiOn } from './wifi.mjs';
+import { authorizedKey, writeWifi, wifiOn, wifiDevice } from './wifi.mjs';
 import { installSettings, uninstallSettings, plist, buildVoice } from './deck.mjs';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
@@ -673,6 +673,13 @@ const phoneKey = () => {
   return `ssh-ed25519 ${body}`;
 };
 const wifiSetup = (home) => writeWifi({ home, address: '192.0.2.7', cidr: '192.0.2.0/24', user: 'deck', port: 4747, publicKey: phoneKey() });
+
+test('wifi device: taken from the Wi-Fi port, whatever its number', () => {
+  const ports = (...list) => list.map(([name, device]) => `\nHardware Port: ${name}\nDevice: ${device}\nEthernet Address: 00:00:5e:00:53:01\n`).join('');
+  assert.equal(wifiDevice(ports(['Wi-Fi', 'en0'], ['Thunderbolt Bridge', 'bridge0'])), 'en0');
+  assert.equal(wifiDevice(ports(['Ethernet', 'en0'], ['Wi-Fi', 'en1'])), 'en1');
+  assert.equal(wifiDevice(ports(['Ethernet', 'en0'], ['Thunderbolt Bridge', 'bridge0'])), null);
+});
 
 test('wifi key: only a bare public key is accepted, and it is locked to the dashboard', () => {
   const good = phoneKey();

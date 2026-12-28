@@ -8,6 +8,9 @@ const keysFile = (home) => path.join(sshDir(home), 'authorized_keys');
 
 export const wifiOn = (home) => fs.existsSync(keysFile(home));
 
+// The Wi-Fi interface in `networksetup -listallhardwareports`: en0 is often Ethernet on a desktop Mac.
+export const wifiDevice = (ports) => /^Hardware Port: Wi-Fi\nDevice: (\S+)$/m.exec(ports)?.[1] ?? null;
+
 // One plain public key, nothing else: options in front of it would widen what it may do.
 export function parsePublicKey(text) {
   const m = /^(ssh-ed25519|ecdsa-sha2-nistp(?:256|384|521)|ssh-rsa) ([A-Za-z0-9+/]+={0,2})(?: [^\r\n]*)?$/.exec(String(text).trim());
