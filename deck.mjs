@@ -8,7 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { HOME, PORT, loadKey, usbSerial } from './server.mjs';
 import { sendApp, transcriber } from './voice.mjs';
 import { keysApp } from './mac.mjs';
-import { SSH_PORT, sshDir, writeWifi } from './wifi.mjs';
+import { SSH_PORT, sshDir, wifiDevice, writeWifi } from './wifi.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const LABEL = 'com.mac-deck';
@@ -171,8 +171,10 @@ function wifi() {
     console.log('Wi-Fi access removed; the phone works over USB again');
     return;
   }
-  const home = (os.networkInterfaces().en0 || []).find((a) => a.family === 'IPv4');
-  if (!home) throw new Error('this Mac is not on Wi-Fi (en0 has no address)');
+  const device = wifiDevice(run('/usr/sbin/networksetup', ['-listallhardwareports']));
+  if (!device) throw new Error('this Mac has no Wi-Fi port');
+  const home = (os.networkInterfaces()[device] || []).find((a) => a.family === 'IPv4');
+  if (!home) throw new Error(`this Mac is not on Wi-Fi (${device} has no address)`);
   const network = `${home.address.replace(/\.\d+$/, '')}.0/24`;
   const config = writeWifi({
     home: HOME, address: home.address, cidr: network, user: os.userInfo().username, port: PORT, publicKey,
