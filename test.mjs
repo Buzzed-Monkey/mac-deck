@@ -560,11 +560,13 @@ test('page files avoid what Chrome 56 lacks', () => {
   for (const css of [read('style.css'), read('mac/style.css').replace(/\.grid/g, '')]) assert.doesNotMatch(css, /grid|[^a-z-]gap:|\binset *:|[( :](min|max|clamp)\(|aspect-ratio|focus-visible/);
 });
 
-// Runs public/app.js with just enough of a page around it for the deck screen.
-function claudePage(fetch) {
+// Runs public/app.js with just enough of a page around it for the deck screen and the mic bar.
+function claudePage(fetch, extra) {
   const element = () => {
     const node = {
       childNodes: [],
+      value: '',
+      addEventListener(type, fn) { node['on' + type] = fn; },
       classList: { add() {}, remove() {}, toggle() {} },
       get firstChild() { return node.childNodes[0] || null; },
       appendChild(child) { node.childNodes.push(child); child.parentNode = node; },
@@ -584,6 +586,7 @@ function claudePage(fetch) {
     setTimeout: (fn, ms) => timers.push({ fn, ms }),
     clearTimeout() {},
     setInterval() {},
+    ...extra,
   });
   vm.runInContext(fs.readFileSync(path.join(root, 'public', 'app.js'), 'utf8'), context);
   return { context, timers, byId };
@@ -597,6 +600,49 @@ test('Claude page: slow actions get longer than the 8 s of everything else', () 
   };
   assert.deepEqual(['/api/voice?lang=fr', '/api/send', '/api/control', '/api/deck', '/api/answer'].map(wait),
     [100000, 30000, 30000, 8000, 8000]);
+});
+
+test('Claude page: dictated and typed text survive leaving a session mid-way', async () => {
+  const answer = {};
+  const audioNode = () => ({ connect() {} });
+  const page = claudePage((url) => new Promise((resolve) => {
+    answer[url.split('?')[0]] = (body) => resolve({ json: async () => body });
+  }), {
+    localStorage: {},
+    navigator: { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [] }) } },
+    AudioContext: class {
+      createScriptProcessor() { return audioNode(); }
+      createMediaStreamSource() { return audioNode(); }
+      resume() {}
+      close() {}
+    },
+  });
+  const visit = () => {
+    const [write, , talk, send] = page.context.micBar('s1').node.childNodes;
+    return { text: write.childNodes[0], talk, send };
+  };
+  const settle = () => new Promise((r) => setImmediate(r));
+
+  const first = visit();
+  first.talk.ontouchstart({ preventDefault() {} });
+  await settle();
+  const written = first.talk.ontouchend();
+  page.timers.find((t) => t.ms === 300).fn();
+  await settle();
+  const second = visit();
+  assert.deepEqual([second.talk.textContent, second.talk.disabled], ['Writing...', true]);
+  answer['/api/voice']({ text: 'hello' });
+  await written;
+  assert.deepEqual([second.text.value, second.talk.textContent, second.send.disabled], ['hello', 'Hold to talk', false]);
+
+  const sent = second.send.onclick();
+  const third = visit();
+  assert.deepEqual([third.text.value, third.send.disabled], ['hello', true]);
+  third.text.value = 'hello and more';
+  third.text.oninput();
+  answer['/api/send']({ ok: true });
+  await sent;
+  assert.deepEqual([third.text.value, third.send.disabled], ['and more', false]);
 });
 
 test('Claude page: keeps polling when the link drops after "Not paired"', async () => {

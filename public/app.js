@@ -436,7 +436,10 @@ function sessionScreen(route) {
 /* ---------- dictation ---------- */
 
 const MAX_TALK_MS = 120000;
+// Kept by session id: a mic bar is rebuilt on every visit, while its work may still be running.
 const drafts = new Map(); // session id -> text not sent yet
+const working = new Map(); // session id -> 'writing' or 'sending'
+const bars = new Map(); // session id -> draw() of its newest mic bar
 
 function wavFile(chunks, rate) {
   const length = chunks.reduce((n, c) => n + c.length, 0);
@@ -486,14 +489,21 @@ function micBar(sessionId) {
   text.placeholder = 'Type a reply';
   text.setAttribute('aria-label', 'Reply to this session');
   let press = null; // the hold in progress
-  let busy = false; // turning speech into text, or sending
 
   function draw() {
-    drafts.set(sessionId, text.value);
-    text.rows = text.value ? 3 : 1;
-    send.disabled = busy || Boolean(press) || !text.value.trim();
-    talk.disabled = busy;
+    const value = drafts.get(sessionId) || '';
+    const moved = text.value !== value;
+    if (moved) text.value = value;
+    text.rows = value ? 3 : 1;
+    if (moved) text.scrollTop = text.scrollHeight;
+    const busy = working.get(sessionId);
+    send.disabled = Boolean(busy) || Boolean(press) || !value.trim();
+    talk.disabled = Boolean(busy);
+    if (!press) show(busy === 'writing' ? 'Writing...' : 'Hold to talk', busy === 'writing' ? 'wait' : '');
   }
+
+  // This bar may be gone by the time slow work ends, so draw the one now on screen.
+  const redraw = () => bars.get(sessionId)();
 
   function show(label, cls) {
     talk.textContent = label;
@@ -506,7 +516,7 @@ function micBar(sessionId) {
   }
 
   async function hold() {
-    if (press || busy) return;
+    if (press || working.has(sessionId)) return;
     const mine = { stop: null, timer: null };
     press = mine;
     show('Wait...', 'wait');
@@ -519,7 +529,6 @@ function micBar(sessionId) {
       show('Listening', 'live');
     } catch (e) {
       if (press === mine) press = null;
-      show('Hold to talk');
       draw();
       notice(e.name === 'NotAllowedError' ? 'Allow the microphone for this page in Chrome.' : 'This phone\u2019s mic is not available.');
     }
@@ -531,28 +540,23 @@ function micBar(sessionId) {
     clearTimeout(press.timer);
     press = null;
     if (!stop) {
-      show('Hold to talk');
       draw();
       return;
     }
-    busy = true;
-    show('Writing...', 'wait');
+    working.set(sessionId, 'writing');
     draw();
     try {
       await new Promise((r) => setTimeout(r, 300)); // the last word is still on its way from the mic
       const wav = stop();
       const res = await api('/api/voice?lang=' + (localStorage.lang || 'en'), { method: 'POST', headers: { 'content-type': 'audio/wav' }, body: wav });
       const r = await res.json();
-      if (r.text) {
-        text.value = (text.value.trim() + ' ' + r.text).trim();
-        text.scrollTop = text.scrollHeight;
-      } else notice(r.error || 'Nothing heard. Try again.');
+      if (r.text) drafts.set(sessionId, ((drafts.get(sessionId) || '').trim() + ' ' + r.text).trim());
+      else notice(r.error || 'Nothing heard. Try again.');
     } catch (e) {
       notice('Could not reach the Mac. Say it again.');
     }
-    busy = false;
-    show('Hold to talk');
-    draw();
+    working.delete(sessionId);
+    redraw();
   }
 
   talk.addEventListener('touchstart', (e) => {
@@ -562,7 +566,10 @@ function micBar(sessionId) {
   talk.addEventListener('touchend', release);
   talk.addEventListener('touchcancel', release);
   talk.addEventListener('contextmenu', (e) => e.preventDefault());
-  text.oninput = draw;
+  text.oninput = () => {
+    drafts.set(sessionId, text.value);
+    draw();
+  };
   text.onfocus = () => view.classList.add('typing');
   text.onblur = () => view.classList.remove('typing');
   lang.onclick = () => {
@@ -571,20 +578,23 @@ function micBar(sessionId) {
   };
 
   send.onclick = async () => {
-    busy = true;
+    const sent = text.value;
+    working.set(sessionId, 'sending');
     draw();
     try {
-      const r = await post('/api/send', { sessionId, text: text.value });
-      if (r.ok) text.value = '';
+      const r = await post('/api/send', { sessionId, text: sent });
+      const now = drafts.get(sessionId) || '';
+      // Keep what was typed after it. A draft that no longer starts with the sent text stays whole.
+      if (r.ok && now.indexOf(sent) === 0) drafts.set(sessionId, now.slice(sent.length).replace(/^\s+/, ''));
       notice(r.error || 'Sent to Claude.');
     } catch (e) {
       notice('No answer from the Mac. Check the session before sending again.');
     }
-    busy = false;
-    draw();
+    working.delete(sessionId);
+    redraw();
   };
 
-  text.value = drafts.get(sessionId) || '';
+  bars.set(sessionId, draw);
   drawLang();
   draw();
   // The button is named after the model in use.
