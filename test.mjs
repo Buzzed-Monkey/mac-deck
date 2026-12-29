@@ -13,7 +13,7 @@ import { createVoice } from './voice.mjs';
 import { createMac, keyArgs } from './mac.mjs';
 import { createSessions } from './sessions.mjs';
 import { authorizedKey, writeWifi, wifiOn, wifiDevice } from './wifi.mjs';
-import { installSettings, uninstallSettings, plist, buildVoice } from './deck.mjs';
+import { addToSettings, installSettings, uninstallSettings, plist, buildVoice } from './deck.mjs';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'deck-test-'));
@@ -512,6 +512,24 @@ test('install then uninstall restores settings.json byte for byte', () => {
   uninstallSettings(file, home);
   assert.equal(fs.readFileSync(file, 'utf8'), original);
   assert.equal(fs.statSync(file).mode & 0o777, 0o640);
+});
+
+test('install updates an out-of-date permission hook and leaves other hooks alone', () => {
+  const script = path.join(root, 'hook.mjs');
+  const stale = { type: 'command', command: `"/old/node" "${script}"`, timeout: 60 };
+  const foreign = { type: 'command', command: 'mine' };
+  const current = { type: 'command', command: `"${process.execPath}" "${script}"`, timeout: 43200 };
+  const settings = { hooks: { PermissionRequest: [
+    { matcher: 'Bash', hooks: [foreign, stale] },
+    { hooks: [stale] },
+    { matcher: 'Edit', hooks: [stale, foreign] },
+  ] } };
+  const next = addToSettings(settings);
+  assert.deepEqual(next.hooks.PermissionRequest, [
+    { matcher: 'Bash', hooks: [foreign, current] },
+    { matcher: 'Edit', hooks: [foreign] },
+  ]);
+  assert.deepEqual(addToSettings(next), next);
 });
 
 test('uninstall keeps later edits; a foreign status line stops install; no file stays no file', () => {

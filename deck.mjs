@@ -27,10 +27,23 @@ export function addToSettings(settings) {
   }
   next.statusLine = { type: 'command', command: command(STATUS_SCRIPT) };
   next.hooks = next.hooks || {};
-  const groups = next.hooks.PermissionRequest || [];
-  if (!groups.some((g) => (g.hooks || []).some((h) => ours(h, HOOK_SCRIPT)))) {
-    groups.push({ hooks: [{ type: 'command', command: command(HOOK_SCRIPT), timeout: 43200 }] });
-  }
+  const hook = { type: 'command', command: command(HOOK_SCRIPT), timeout: 43200 };
+  let found = false;
+  // Our first entry is brought up to date, as node may have moved. Any further one is dropped.
+  const groups = (next.hooks.PermissionRequest || []).filter((g) => {
+    const before = g.hooks || [];
+    const after = before.filter((h) => {
+      if (!ours(h, HOOK_SCRIPT)) return true;
+      if (found) return false;
+      found = true;
+      Object.assign(h, hook);
+      return true;
+    });
+    if (after.length === before.length) return true;
+    g.hooks = after;
+    return after.length > 0;
+  });
+  if (!found) groups.push({ hooks: [hook] });
   next.hooks.PermissionRequest = groups;
   return next;
 }
