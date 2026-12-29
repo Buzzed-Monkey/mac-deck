@@ -17,13 +17,35 @@ To start in full screen, choose Add to Home screen in Chrome's menu once, on eac
 
 **Anyone holding the unlocked phone can press these buttons and approve Claude's commands on this Mac.** The server
 listens on 127.0.0.1 only; the phone reaches it through `adb reverse`, or over home Wi-Fi as below. The key lives in
-`~/.mac-deck/key`. Delete that file and restart the server to revoke a paired browser.
+`~/.mac-deck/key`. To revoke a paired browser, delete that file and restart the server:
+
+    launchctl kickstart -k gui/$(id -u)/com.mac-deck
+
+To pair the phone again, connect it by USB and run `node deck.mjs open`. A new key does not revoke the SSH key
+used over [home Wi-Fi](#home-wi-fi); `node deck.mjs wifi off` does that.
 
 ## Buttons
 
-Edit `mac-deck.json` to change the buttons; no restart needed.
-A button's `run` is one of `app`, `open` (a path or a site), `project` (opens in VS Code), `keys`
-(such as `cmd+shift+4`; the keys allowed are in `mac.mjs`) or `do` (`lock`, `sleep`). `ask` adds a confirmation.
+Edit `mac-deck.json` to change the buttons; no restart needed. It holds three lists:
+
+- `snip`: the large buttons at the top, each with `label`, `note` (the line under the label), `icon` and `run`.
+- `apps`: app names, such as `"Safari"`. Each shows the app's own icon.
+- `buttons`: the controls, each with `label`, `icon`, `color` and `run`.
+
+For example, one entry in `buttons`:
+
+    { "label": "Documents", "icon": "folder", "color": "green", "run": { "open": "~/Documents" } }
+
+A button's `run` is one of `app`, `open` (a path or a site, starting with `http://`, `https://`, `~/` or `/`),
+`project` (opens in VS Code), `keys` (such as `cmd+shift+4`; the keys allowed are in `mac.mjs`) or `do`
+(`lock`, `sleep`). In `snip` and `buttons`, `ask` is optional text that adds a confirmation. Labels, and app
+names, must be unique within their list.
+
+- Icons: `snip`, `copyarea`, `lock`, `moon`, `windows`, `search`, `copy`, `paste`, `download`, `folder`, `play`,
+  `globe`, `code`, `mic`, `micoff`, `quiet`, `loud`, `mute`, `playpause`, `previous`, `next`, `shortcut`, `arrow`.
+  Any other name shows the `shortcut` icon.
+- Colours: `blue`, `indigo`, `orange`, `red`, `green`, `pink`. Anything else is grey.
+
 Everything made in the Mac's Shortcuts app is listed by itself.
 
 The phone can only name a button, never send a command. Buttons that press keys, and the music buttons, use
@@ -94,6 +116,10 @@ the local port forward `4747` to `localhost:4747`. Check the fingerprint the com
 Reserve the Mac's address in the router. If it changes, run the command again and edit the host.
 While this is on, the server leaves the USB link alone, because both would claim the phone's port 4747.
 With ConnectBot closed and the cable in, `deck.mjs open` sets up USB by hand.
+
+## When something fails
+
+Look in `~/.mac-deck`: `server.log` for the server, `ssh.log` for the Wi-Fi `sshd`.
 
 ## Limits
 
