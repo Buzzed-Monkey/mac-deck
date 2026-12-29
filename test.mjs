@@ -585,7 +585,7 @@ function claudePage(fetch, extra) {
       childNodes: [],
       value: '',
       addEventListener(type, fn) { node['on' + type] = fn; },
-      classList: { add() {}, remove() {}, toggle() {} },
+      classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
       get firstChild() { return node.childNodes[0] || null; },
       appendChild(child) { node.childNodes.push(child); child.parentNode = node; },
       removeChild(child) { node.childNodes.splice(node.childNodes.indexOf(child), 1); child.parentNode = null; },
@@ -661,6 +661,54 @@ test('Claude page: dictated and typed text survive leaving a session mid-way', a
   answer['/api/send']({ ok: true });
   await sent;
   assert.deepEqual([third.text.value, third.send.disabled], ['and more', false]);
+});
+
+test('Claude page: a refusal carries the typed reason, and approving never does', async () => {
+  const sent = [];
+  const page = claudePage(async (url, options) => {
+    if (url !== '/api/answer') return new Promise(() => {});
+    sent.push(JSON.parse(options.body));
+    return { ok: true, status: 200 };
+  });
+  const show = (item) => {
+    vm.runInContext(`deck = ${line({ limits: {}, pending: [item], sessions: [] })}`, page.context);
+    const pin = page.context.document.createElement();
+    page.context.drawPin(pin, { id: 's1', cwd: '/x/proj' });
+    const [, body, foot] = pin.firstChild.childNodes;
+    return { body, buttons: foot.childNodes[1].childNodes };
+  };
+  const input = {
+    permission: { command: 'ls' },
+    plan: { plan: '# do it' },
+    question: { questions: [{ question: 'Colour?', options: [] }] },
+  };
+  const skipped = 'The user chose not to answer on the phone.';
+  const cases = [
+    ['permission', 'Deny', '', { behavior: 'deny' }],
+    ['permission', 'Deny', ' use rg ', { behavior: 'deny', message: 'use rg' }],
+    ['permission', 'Allow once', 'use rg', { behavior: 'allow' }],
+    ['plan', 'Keep planning', ' ', { behavior: 'deny', message: 'Keep planning.' }],
+    ['plan', 'Keep planning', 'add tests', { behavior: 'deny', message: 'add tests' }],
+    ['plan', 'Approve plan', 'add tests', { behavior: 'allow' }],
+    ['question', 'Don\u2019t answer', '', { behavior: 'deny', message: skipped }],
+    ['question', 'Don\u2019t answer', 'red', { behavior: 'deny', message: skipped }],
+    ['question', 'Send answer', 'red', { behavior: 'allow', answers: { 'Colour?': 'red' } }],
+  ];
+  for (const [i, [kind, label, typed, expected]] of cases.entries()) {
+    const item = { id: `p${i}`, sessionId: 's1', kind, tool: 'Bash', input: input[kind] };
+    const textarea = ({ body }) => body.childNodes[body.childNodes.length - 1].childNodes.at(-1);
+    const field = textarea(show(item));
+    field.value = typed;
+    if (field.oninput) field.oninput();
+    const card = show(item); // a later visit
+    assert.equal(textarea(card).value, typed);
+    const button = card.buttons.find((b) => b.textContent === label);
+    await button.onclick();
+    assert.equal(sent.length, i, `${label} ignores a tap just after the card appears`);
+    vm.runInContext('cards', page.context).get(item.id).born = 0;
+    await button.onclick();
+    assert.deepEqual(sent[i], { id: item.id, ...expected });
+  }
 });
 
 test('Claude page: keeps polling when the link drops after "Not paired"', async () => {
