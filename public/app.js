@@ -1039,10 +1039,22 @@ function buildCard(item, session) {
     add(actions, b);
   }
 
+  // An optional note that goes with a refusal. Approving never sends it.
+  function reasonField() {
+    const label = 'Tell Claude what to do instead';
+    const field = el('textarea');
+    field.rows = 2;
+    field.maxLength = 2000; // the server cuts longer text
+    field.setAttribute('aria-label', label);
+    add(body, add(el('div', 'q'), el('div', 'label', label), field));
+    return () => field.value.trim();
+  }
+
   if (item.kind === 'question' && Array.isArray(item.input.questions)) {
     let picks = [];
     ready = () => picks.length > 0 && picks.every((p) => p.value());
     picks = questionForm(card, body, item.input.questions, refresh);
+    button('Don\u2019t answer', '', 'Told Claude you will not answer.', () => ({ behavior: 'deny', message: 'The user chose not to answer on the phone.' }));
     button('Send answer', 'go', 'Answer sent.', () => {
       const answers = {};
       picks.forEach((p) => { answers[p.question] = p.value(); });
@@ -1050,11 +1062,14 @@ function buildCard(item, session) {
     });
   } else if (item.kind === 'plan') {
     fields(body, item.input);
-    button('Keep planning', '', 'Told Claude to keep planning.', () => ({ behavior: 'deny', message: 'Keep planning.' }));
+    const reason = reasonField();
+    button('Keep planning', '', 'Told Claude to keep planning.', () => ({ behavior: 'deny', message: reason() || 'Keep planning.' }));
     button('Approve plan', 'go', 'Plan approved.', () => ({ behavior: 'allow' }));
   } else {
     fields(body, item.input);
-    button('Deny', '', 'Denied.', () => ({ behavior: 'deny' }));
+    const reason = reasonField();
+    // An empty message is left to the server, which then says it was denied from Mac Deck.
+    button('Deny', '', 'Denied.', () => ({ behavior: 'deny', message: reason() || undefined }));
     button('Allow once', 'go', 'Allowed once.', () => ({ behavior: 'allow' }));
   }
   refresh();
