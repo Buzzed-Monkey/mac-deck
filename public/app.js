@@ -1033,8 +1033,12 @@ const heading = (item) => ({ question: 'Claude is asking', plan: 'Plan ready for
 
 function buildCard(item, session) {
   const card = { born: 0, node: el('article', 'card'), more: el('p') };
+  // A subagent or a worktree can run in another folder than the session's.
+  const agent = item.agentId && (session.subagents || []).find((a) => a.id === item.agentId);
+  const asker = agent ? 'asked by agent: ' + (agent.description || agent.type) : 'asked by an agent';
   const head = add(el('div', 'card-head'), el('h3', '', visibleText(heading(item))),
-    el('p', '', visibleText('in ' + (session.cwd || 'an unknown folder'))), card.more);
+    el('p', '', visibleText('in ' + (item.cwd || session.cwd || 'an unknown folder'))),
+    item.agentId && el('p', '', visibleText(asker)), card.more);
   const body = el('div', 'card-body');
   const hint = el('div', 'hint', 'more below, scroll to read it all');
   const actions = el('div', 'actions');

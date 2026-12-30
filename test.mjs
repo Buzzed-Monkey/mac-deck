@@ -147,13 +147,13 @@ async function start(agent = {}, voiceFor = () => undefined, sessionsFor = () =>
   }
 
   // Runs the real hook.mjs against this server.
-  function hook(tool, input) {
+  function hook(tool, input, extra) {
     let child;
     const out = new Promise((resolve) => {
       child = execFile(process.execPath, [path.join(root, 'hook.mjs')],
         { env: { ...process.env, DECK_HOME: home, DECK_PORT: String(port) } },
         (err, stdout) => resolve(stdout ? JSON.parse(stdout).hookSpecificOutput.decision : ''));
-      child.stdin.end(line({ session_id: 's1', cwd: '/x/proj', tool_name: tool, tool_input: input }));
+      child.stdin.end(line({ session_id: 's1', cwd: '/x/proj', tool_name: tool, tool_input: input, ...extra }));
     });
     return { child, out, item: () => until((d) => d.pending.find((p) => p.tool === tool)) };
   }
@@ -742,6 +742,34 @@ test('Claude page: a refusal carries the typed reason, and approving never does'
     await button.onclick();
     assert.deepEqual(sent[i], { id: item.id, ...expected });
   }
+});
+
+test('Claude page: a card names the folder of the call and the agent asking', async (t) => {
+  const s = await start();
+  t.after(s.stop);
+  const project = path.join(s.claudeDir, 'projects', 'p');
+  const subs = path.join(project, 's1', 'subagents');
+  fs.mkdirSync(subs, { recursive: true });
+  fs.writeFileSync(path.join(project, 's1.jsonl'), '');
+  fs.writeFileSync(path.join(subs, 'agent-a1.meta.json'), line({ agentType: 'cleaner', description: 'tidy\u202e build' }));
+  s.hook('Bash', { command: 'rm -rf build' }, { cwd: '/x/tree', agent_id: 'a1' });
+  await s.until((d) => d.pending.length === 1);
+  const { pending: [item], sessions: [session] } = await s.deck();
+  assert.deepEqual([item.cwd, item.agentId], ['/x/tree', 'a1']);
+
+  const page = claudePage(() => new Promise(() => {}));
+  const head = (changes, from) => {
+    const shown = { ...item, id: JSON.stringify([changes, from]), ...changes };
+    vm.runInContext(`deck = ${line({ limits: {}, pending: [shown], sessions: [] })}`, page.context);
+    const pin = page.context.document.createElement();
+    page.context.drawPin(pin, { ...session, ...from });
+    return pin.firstChild.firstChild.childNodes.slice(1).map((n) => n.textContent).filter(Boolean);
+  };
+  assert.deepEqual(head(), ['in /x/tree', 'asked by agent: tidy\\u202e build']);
+  assert.deepEqual(head({}, { subagents: [{ id: 'a1', type: 'cleaner', description: '' }] }), ['in /x/tree', 'asked by agent: cleaner']);
+  assert.deepEqual(head({}, { subagents: [] }), ['in /x/tree', 'asked by an agent']);
+  assert.deepEqual(head({ cwd: '', agentId: null }), ['in /x/proj']);
+  assert.deepEqual(head({ cwd: '', agentId: null }, { cwd: '' }), ['in an unknown folder']);
 });
 
 test('Claude page: keeps polling when the link drops after "Not paired"', async () => {

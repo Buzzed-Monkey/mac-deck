@@ -230,7 +230,7 @@ export function createServer({ home = HOME, claudeDir = CLAUDE_DIR, listAgents =
   const tidier = setInterval(tidy, 24 * 60 * 60 * 1000);
   tidier.unref();
 
-  const publicPending = () => [...pending.values()].map(({ res, cwd, misses, agentId, ...item }) => item);
+  const publicPending = () => [...pending.values()].map(({ res, misses, ...item }) => item);
 
   // Finished and not looked at since. The key that stopped Claude comes just before the end, so allow for that.
   async function unseen(id, agent) {
