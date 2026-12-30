@@ -583,13 +583,15 @@ function claudePage(fetch, extra) {
   const element = () => {
     const node = {
       childNodes: [],
+      attributes: {},
       value: '',
       addEventListener(type, fn) { node['on' + type] = fn; },
       classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
       get firstChild() { return node.childNodes[0] || null; },
       appendChild(child) { node.childNodes.push(child); child.parentNode = node; },
+      insertBefore(child, before) { node.childNodes.splice(before ? node.childNodes.indexOf(before) : node.childNodes.length, 0, child); child.parentNode = node; },
       removeChild(child) { node.childNodes.splice(node.childNodes.indexOf(child), 1); child.parentNode = null; },
-      setAttribute() {},
+      setAttribute(name, value) { node.attributes[name] = value; },
     };
     return node;
   };
@@ -598,7 +600,7 @@ function claudePage(fetch, extra) {
   const timers = [];
   const context = vm.createContext({
     fetch,
-    document: { getElementById: byId, createElement: element, body: element(), addEventListener() {} },
+    document: { getElementById: byId, createElement: element, createTextNode: element, body: element(), addEventListener() {} },
     window: { addEventListener() {} },
     location: { hash: '' },
     setTimeout: (fn, ms) => timers.push({ fn, ms }),
@@ -618,6 +620,37 @@ test('Claude page: slow actions get longer than the 8 s of everything else', () 
   };
   assert.deepEqual(['/api/voice?lang=fr', '/api/send', '/api/control', '/api/deck', '/api/answer'].map(wait),
     [100000, 30000, 30000, 8000, 8000]);
+});
+
+test('Claude page: a screen reader hears each new prompt once', async () => {
+  const session = { id: 's1', cwd: '/x/proj', name: 'n', state: 'needs_you', model: 'Opus', contextPct: null, subagents: [], activity: [3] };
+  const item = (id, kind) => ({ id, kind, sessionId: 's1', tool: 'Bash', createdAt: 1, input: {} });
+  const deck = { now: Date.now(), tz: 0, limits: { fiveHour: { pct: 40, resetsAt: Date.now() / 1000 + 7230 } }, sessions: [session], pending: [item('a', 'question')] };
+  const page = claudePage(async () => ({ ok: true, status: 200, json: async () => deck }));
+  await new Promise((r) => setImmediate(r)); // the poll made on load
+  const say = page.byId('say');
+  assert.equal(say.textContent, 'Claude is asking, in proj');
+  say.textContent = '';
+  await page.context.poll();
+  assert.equal(say.textContent, '');
+  deck.pending.push(item('b', 'permission'));
+  await page.context.poll();
+  assert.equal(say.textContent, 'Allow Bash?, in proj');
+
+  const [five, week, , scope] = page.byId('view').firstChild.firstChild.childNodes;
+  assert.match(five.attributes['aria-label'], /^5-hour limit, 40%, resets in 2h 00m$/);
+  assert.equal(week.attributes['aria-label'], 'weekly limit, no data');
+  assert.equal(scope.firstChild.attributes['aria-label'], 'activity, peak 3/min');
+});
+
+test('Claude page: the model button is named after the model', () => {
+  const page = claudePage(() => new Promise(() => {}), { localStorage: {} });
+  const bar = page.context.micBar('s1');
+  const button = bar.node.firstChild.childNodes[1];
+  bar.model('Opus 5');
+  assert.deepEqual([button.textContent, button.attributes['aria-label']], ['Opus', 'Opus: model, mode and clear']);
+  bar.model('');
+  assert.deepEqual([button.textContent, button.attributes['aria-label']], ['Mode', 'Model, mode and clear']);
 });
 
 test('Claude page: dictated and typed text survive leaving a session mid-way', async () => {

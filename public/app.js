@@ -22,6 +22,7 @@ let again = false;
 let noticeTimer = null;
 const cards = new Map(); // pending id -> card, kept so typed text survives polls and navigation
 const answered = new Set();
+const announced = new Set(); // pending ids already read out to a screen reader
 
 function el(tag, cls, text) {
   const node = document.createElement(tag);
@@ -169,8 +170,22 @@ function parseRoute() {
   return { id: null, agent: null, page, key: page };
 }
 
+// A new card shows up without taking focus, so a screen reader has to be told about it.
+function announce() {
+  const fresh = openPending().filter((p) => !announced.has(p.id));
+  if (!fresh.length) return;
+  const said = fresh.map((p) => {
+    announced.add(p.id);
+    const session = deck.sessions.find((s) => s.id === p.sessionId);
+    return visibleText(heading(p) + ', in ' + (folder(session && session.cwd) || 'an unknown folder'));
+  });
+  // Written even when the words match the last ones: it is a different request.
+  document.getElementById('say').textContent = said.join('. ');
+}
+
 function render() {
   if (!deck) return;
+  announce();
   const need = deck.sessions.filter((s) => s.state === 'needs_you').length;
   const needNode = document.getElementById('need');
   setText(needNode, need + ' need you');
@@ -196,11 +211,22 @@ function gauge(name) {
   const reset = el('div', 'gauge-reset');
   const segs = el('div', 'segs');
   for (let i = 0; i < 25; i += 1) add(segs, el('i'));
-  add(node, add(el('div', 'gauge-head'), num, add(el('div', 'grow'), el('div', 'gauge-name', name), reset)), segs);
+  const head = add(el('div', 'gauge-head'), num, add(el('div', 'grow'), el('div', 'gauge-name', name), reset));
+  add(node, head, segs);
+  // A screen reader gets the group's label in place of the loose pieces inside it.
+  node.setAttribute('role', 'group');
+  head.setAttribute('aria-hidden', 'true');
+  segs.setAttribute('aria-hidden', 'true');
   let limit = null;
   return {
     node,
-    tick() { setText(reset, limit ? countdown(limit.resetsAt) : 'no data'); },
+    tick() {
+      const left = limit ? countdown(limit.resetsAt) : 'no data';
+      setText(reset, left);
+      // No seconds, so the label does not change every second.
+      const label = [name, limit ? Math.round(limit.pct) + '%' : '', left.replace(/ \d\ds$/, '')].filter(Boolean).join(', ');
+      if (changed(node, label)) node.setAttribute('aria-label', label);
+    },
     set(value) {
       limit = value;
       const pct = value ? Math.round(value.pct) : 0;
@@ -275,6 +301,7 @@ function deckScreen() {
   const week = gauge('weekly limit');
   const asof = el('p', 'asof');
   const canvas = el('canvas');
+  canvas.setAttribute('role', 'img');
   const peak = el('span');
   add(meters, five.node, week.node, asof,
     add(el('div', 'scope'), canvas, el('div', 'sweep')),
@@ -304,6 +331,7 @@ function deckScreen() {
         drawTrace(canvas, counts);
         const max = Math.max.apply(null, total);
         setText(peak, max ? 'activity, peak ' + max + '/min' : 'no activity');
+        canvas.setAttribute('aria-label', peak.textContent);
       }
       const sorted = deck.sessions.slice().sort((a, b) =>
         STATE_ORDER.indexOf(a.state) - STATE_ORDER.indexOf(b.state) || (b.startedAt || 0) - (a.startedAt || 0));
@@ -598,7 +626,15 @@ function micBar(sessionId) {
   drawLang();
   draw();
   // The button is named after the model in use.
-  return { node, release, model(name) { setText(options, name.split(' ')[0] || 'Mode'); } };
+  return {
+    node,
+    release,
+    model(name) {
+      const short = name.split(' ')[0];
+      setText(options, short || 'Mode');
+      options.setAttribute('aria-label', short ? short + ': model, mode and clear' : 'Model, mode and clear');
+    }
+  };
 }
 
 /* ---------- new, close, skills ---------- */
@@ -993,10 +1029,11 @@ function questionForm(card, body, questions, onChange) {
   return picks;
 }
 
+const heading = (item) => ({ question: 'Claude is asking', plan: 'Plan ready for review', permission: 'Allow ' + item.tool + '?' })[item.kind];
+
 function buildCard(item, session) {
   const card = { born: 0, node: el('article', 'card'), more: el('p') };
-  const titles = { question: 'Claude is asking', plan: 'Plan ready for review', permission: 'Allow ' + item.tool + '?' };
-  const head = add(el('div', 'card-head'), el('h3', '', visibleText(titles[item.kind])),
+  const head = add(el('div', 'card-head'), el('h3', '', visibleText(heading(item))),
     el('p', '', visibleText('in ' + (session.cwd || 'an unknown folder'))), card.more);
   const body = el('div', 'card-body');
   const hint = el('div', 'hint', 'more below, scroll to read it all');
