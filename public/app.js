@@ -469,8 +469,28 @@ const drafts = new Map(); // session id -> text not sent yet
 const working = new Map(); // session id -> 'writing' or 'sending'
 const bars = new Map(); // session id -> draw() of its newest mic bar
 
+// Each output sample is the average of the input samples in its window.
+function to16k(samples, rate) {
+  const out = new Float32Array(Math.floor(samples.length * 16000 / rate));
+  for (let i = 0; i < out.length; i += 1) {
+    const from = Math.floor(i * rate / 16000);
+    const to = Math.floor((i + 1) * rate / 16000);
+    let sum = 0;
+    for (let j = from; j < to; j += 1) sum += samples[j];
+    out[i] = sum / (to - from);
+  }
+  return out;
+}
+
 function wavFile(chunks, rate) {
-  const length = chunks.reduce((n, c) => n + c.length, 0);
+  let samples = new Float32Array(chunks.reduce((n, c) => n + c.length, 0));
+  chunks.reduce((at, c) => { samples.set(c, at); return at + c.length; }, 0);
+  // A phone that ignores the 16 kHz request would pass the server's size limit in about a minute.
+  if (rate > 16000) {
+    samples = to16k(samples, rate);
+    rate = 16000;
+  }
+  const length = samples.length;
   const wav = new DataView(new ArrayBuffer(44 + length * 2));
   const word = (at, text) => { for (let i = 0; i < 4; i += 1) wav.setUint8(at + i, text.charCodeAt(i)); };
   word(0, 'RIFF'); wav.setUint32(4, 36 + length * 2, true); word(8, 'WAVE');
@@ -478,7 +498,7 @@ function wavFile(chunks, rate) {
   wav.setUint32(24, rate, true); wav.setUint32(28, rate * 2, true); wav.setUint16(32, 2, true); wav.setUint16(34, 16, true);
   word(36, 'data'); wav.setUint32(40, length * 2, true);
   let at = 44;
-  chunks.forEach((c) => c.forEach((v) => { wav.setInt16(at, Math.max(-1, Math.min(1, v)) * 32767, true); at += 2; }));
+  samples.forEach((v) => { wav.setInt16(at, Math.max(-1, Math.min(1, v)) * 32767, true); at += 2; });
   return wav.buffer;
 }
 

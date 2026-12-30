@@ -696,6 +696,32 @@ test('Claude page: dictated and typed text survive leaving a session mid-way', a
   assert.deepEqual([third.text.value, third.send.disabled], ['and more', false]);
 });
 
+test('Claude page: a recording above 16 kHz is resampled, so 2 minutes fit the server limit', () => {
+  const { context } = claudePage(() => new Promise(() => {}));
+  const read = (chunks, rate) => {
+    const wav = new DataView(context.wavFile(chunks, rate));
+    const samples = [];
+    for (let at = 44; at < wav.byteLength; at += 2) samples.push(wav.getInt16(at, true));
+    return { size: wav.byteLength, rate: wav.getUint32(24, true), byteRate: wav.getUint32(28, true), data: wav.getUint32(40, true), samples };
+  };
+  for (const rate of [48000, 44100]) {
+    const all = new Float32Array(rate * 120).fill(0.5);
+    const chunks = [];
+    for (let at = 0; at < all.length; at += 4096) chunks.push(all.subarray(at, at + 4096));
+    const wav = read(chunks, rate);
+    assert.deepEqual([wav.rate, wav.byteRate, wav.data, wav.size], [16000, 32000, 3840000, 3840044]);
+    assert.ok(wav.size < 5 * 1024 * 1024);
+    assert.ok(wav.samples.every((v) => v === 16383));
+  }
+  // Windows of 2 and 3 samples, one of them across two chunks.
+  const ramp = Float32Array.from({ length: 12 }, (_, i) => i / 100);
+  assert.deepEqual(read([ramp.subarray(0, 4), ramp.subarray(4)], 44100).samples, [163, 983, 1966, 2949]);
+  for (const rate of [16000, 8000]) {
+    const wav = read([new Float32Array([0.5, -2]), new Float32Array([1])], rate);
+    assert.deepEqual([wav.rate, wav.data, wav.samples], [rate, 6, [16383, -32767, 32767]]);
+  }
+});
+
 test('Claude page: a refusal carries the typed reason, and approving never does', async () => {
   const sent = [];
   const page = claudePage(async (url, options) => {
