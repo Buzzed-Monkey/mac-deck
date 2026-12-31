@@ -856,7 +856,7 @@ test('Mac Deck page: the sheet holds the focus, and the sound toggles name their
     createElementNS: element,
     addEventListener() {},
   };
-  const context = vm.createContext({ document, fetch: () => new Promise(() => {}), setTimeout() {} });
+  const context = vm.createContext({ document, fetch: () => new Promise(() => {}), setTimeout() {}, setInterval() {} });
   vm.runInContext(fs.readFileSync(path.join(root, 'public', 'mac', 'app.js'), 'utf8'), context);
 
   const opener = element();
@@ -919,7 +919,7 @@ test('Mac Deck page: the Sessions tile counts the sessions that need you', async
     const sessions = [{ state: 'working' }].concat(Array(need).fill({ state: 'needs_you' }));
     return { ok: true, json: async () => ({ sessions }) };
   };
-  const context = vm.createContext({ document, fetch, navigator: { vibrate: (ms) => buzzed.push(ms) }, setTimeout() {}, clearTimeout() {} });
+  const context = vm.createContext({ document, fetch, navigator: { vibrate: (ms) => buzzed.push(ms) }, setTimeout() {}, clearTimeout() {}, setInterval() {} });
   vm.runInContext(fs.readFileSync(path.join(root, 'public', 'mac', 'app.js'), 'utf8'), context);
   await new Promise((r) => setImmediate(r)); // the load and the poll made at start
 
@@ -947,6 +947,76 @@ test('Mac Deck page: the Sessions tile counts the sessions that need you', async
   document.visibilityState = 'hidden';
   await context.poll();
   assert.equal(asked, 4);
+});
+
+test('Mac Deck page: refreshes while on screen, and leaves the error screen by itself', async () => {
+  const element = () => {
+    const node = {
+      childNodes: [],
+      attributes: {},
+      style: {},
+      classList: { toggle() {} },
+      get firstChild() { return node.childNodes[0]; },
+      appendChild(child) { node.childNodes.push(child); },
+      replaceChild(child, old) { node.childNodes[node.childNodes.indexOf(old)] = child; },
+      setAttribute(name, value) { node.attributes[name] = value; },
+    };
+    return node;
+  };
+  const ids = {};
+  const document = {
+    visibilityState: 'visible',
+    getElementById: (id) => ids[id] || (ids[id] = element()),
+    createElement: element,
+    createElementNS: element,
+    addEventListener() {},
+  };
+  const state = { snip: [], apps: [], buttons: [], shortcuts: [], volume: 40, muted: false, micOff: false };
+  let online = false;
+  let asked = 0;
+  let tick;
+  const fetch = async (url) => {
+    if (url === '/api/mac') asked += 1;
+    if (!online) throw new Error('offline');
+    return { ok: true, status: 200, json: async () => (url === '/api/mac' ? { ...state } : { sessions: [] }) };
+  };
+  const context = vm.createContext({ document, fetch, navigator: {}, setTimeout() {}, clearTimeout() {},
+    setInterval: (fn, ms) => { assert.equal(ms, 10000); tick = fn; } });
+  vm.runInContext(fs.readFileSync(path.join(root, 'public', 'mac', 'app.js'), 'utf8'), context);
+  const settle = () => new Promise((r) => setImmediate(r));
+  const refresh = async () => { tick(); await settle(); };
+  await settle();
+
+  // The stand-in view keeps what textContent = '' would remove, so its length counts the builds.
+  const view = () => ids.view.childNodes;
+  await refresh();
+  assert.deepEqual(view().map((n) => n.className), ['lost'], 'the error screen is built once');
+  online = true;
+  await context.poll();
+  await settle();
+  assert.deepEqual(view().map((n) => n.className), ['lost', 'side', 'side']);
+
+  const mic = view()[1].childNodes[2].childNodes[1].childNodes[4];
+  state.micOff = true;
+  await refresh();
+  assert.equal(mic.attributes['aria-label'], 'Turn the microphone on');
+  assert.equal(view().length, 3, 'the same buttons are not rebuilt');
+
+  state.shortcuts = ['New'];
+  document.getElementById('sheet').hidden = false;
+  await refresh();
+  assert.equal(view().length, 3, 'not under an open sheet');
+  ids.sheet.hidden = true;
+  await refresh();
+  assert.equal(view().length, 5);
+
+  online = false;
+  await refresh();
+  assert.equal(document.getElementById('toast').textContent, undefined, 'a failed refresh says nothing');
+  document.visibilityState = 'hidden';
+  const before = asked;
+  await refresh();
+  assert.equal(asked, before);
 });
 
 const phoneKey = () => {

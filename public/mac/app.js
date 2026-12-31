@@ -12,6 +12,10 @@ let need = 0; // the number on its badge
 let known = 0; // from the last good answer, so that a lost link does not vibrate again
 let polling = false;
 let pollTimer = null;
+let down = false; // the last poll failed
+let reading = false; // a GET of /api/mac is under way
+let changes = 0; // goes up as a tap starts and ends: an answer asked for before is out of date
+let lost = null; // the text of the error screen
 
 // 24x24 line icons.
 const ICONS = {
@@ -76,13 +80,19 @@ async function api(body) {
   const options = { credentials: 'same-origin', cache: 'no-store' };
   if (body) Object.assign(options, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
   const slow = new Promise((resolve, reject) => setTimeout(() => reject(new Error('timeout')), 8000));
-  const res = await Promise.race([fetch('/api/mac', options), slow]);
-  if (res.status === 401) return { error: 'Not paired. On the Mac, run: node deck.mjs open' };
-  return res.json();
+  const answer = fetch('/api/mac', options).then((res) => (res.status === 401 ? { error: 'Not paired. On the Mac, run: node deck.mjs open' } : res.json()));
+  if (!body) {
+    // No AbortController in Chrome 56: after the timeout the request is still under way.
+    reading = true;
+    const done = () => { reading = false; };
+    answer.then(done, done);
+  }
+  return Promise.race([answer, slow]);
 }
 
 async function tap(id, value) {
   if (navigator.vibrate) navigator.vibrate(12);
+  changes += 1;
   try {
     const r = await api({ id, value });
     if (r.error) say(r.error);
@@ -91,6 +101,8 @@ async function tap(id, value) {
   } catch (e) {
     say('No answer from the Mac.');
     return false;
+  } finally {
+    changes += 1;
   }
 }
 
@@ -149,6 +161,7 @@ function soundCard() {
   const mute = round('mute', 'mute', 'Mute sound');
   const mic = round('mic', 'mic', 'Mute microphone');
   let dragging = false;
+  let micOff = false; // the icon on the mic button
   const fill = () => { range.style.backgroundSize = range.value + '% 100%'; };
   async function set(value) {
     range.value = value;
@@ -161,7 +174,7 @@ function soundCard() {
   add(card, add(el('div', 'slide'), step('quiet', 'Volume down', -6), range, step('loud', 'Volume up', 6)),
     add(el('div', 'rounds'), mute, round('media/previous', 'previous', 'Previous track'),
       round('media/playpause', 'playpause', 'Play or pause'), round('media/next', 'next', 'Next track'), mic));
-  return { card, draw(s) {
+  return { card, dragging: () => dragging, draw(s) {
     if (!dragging && s.volume !== null) {
       range.value = s.volume;
       fill();
@@ -171,7 +184,8 @@ function soundCard() {
     mute.classList.toggle('on', s.muted);
     mute.setAttribute('aria-label', s.muted ? 'Unmute sound' : 'Mute sound');
     mic.classList.toggle('on', s.micOff);
-    mic.replaceChild(icon(s.micOff ? 'micoff' : 'mic'), mic.firstChild);
+    if (s.micOff !== micOff) mic.replaceChild(icon(s.micOff ? 'micoff' : 'mic'), mic.firstChild);
+    micOff = s.micOff;
     mic.setAttribute('aria-label', s.micOff ? 'Turn the microphone on' : 'Mute microphone');
   } };
 }
@@ -205,7 +219,11 @@ async function poll() {
     if (n > known && navigator.vibrate) navigator.vibrate(200);
     known = n;
     showNeed(n);
+    // The server is back, or it answers while the error screen is up.
+    if (down || !shown) load(true);
+    down = false;
   } catch (e) {
+    down = true;
     showNeed(0);
   }
   clearTimeout(slow);
@@ -248,20 +266,37 @@ function build(s) {
   add(view, left, right);
 }
 
-async function load() {
+// quiet: a refresh nobody asked for, so it raises no toast.
+async function load(quiet) {
+  if (reading) return;
+  const before = changes;
   let s;
   try { s = await api(); } catch (e) { s = { error: 'No answer from the Mac.' }; }
+  if (changes !== before) return; // the next refresh will do
   if (s.error) {
-    if (shown) return say(s.error);
+    if (shown) {
+      if (!quiet) say(s.error);
+      return;
+    }
+    // Built once, so that the button keeps the keyboard focus.
+    if (lost) {
+      lost.textContent = s.error;
+      return;
+    }
     view.textContent = '';
+    lost = el('p', '', s.error);
     const retry = el('button', 'retry', 'Try again');
-    retry.onclick = load;
-    return add(view, add(el('div', 'lost'), el('h1', '', 'Mac Deck'), el('p', '', s.error), retry));
+    retry.onclick = () => load();
+    add(view, add(el('div', 'lost'), el('h1', '', 'Mac Deck'), lost, retry));
+    return;
   }
   const list = JSON.stringify([s.snip, s.apps, s.buttons, s.shortcuts]);
-  if (list !== shown) build(s);
-  shown = list;
-  return sound.draw(s);
+  // New buttons wait while a sheet is open or the slider is dragged.
+  if (list !== shown && sheet.hidden !== false && !(sound && sound.dragging())) {
+    build(s);
+    shown = list;
+  }
+  sound.draw(s);
 }
 
 // A tap leaves no focus ring; the keyboard keeps its own.
@@ -274,3 +309,5 @@ document.addEventListener('visibilitychange', () => {
 });
 load();
 poll();
+// The phone stays awake: what changes on the Mac must show without a visibility event.
+setInterval(() => { if (document.visibilityState === 'visible') load(true); }, 10000);
