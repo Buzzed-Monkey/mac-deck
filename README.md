@@ -137,6 +137,7 @@ Settings: `DECK_PORT` (4747), `DECK_HOME` (~/.mac-deck), `CLAUDE_CONFIG_DIR` (~/
 login server; to change them, run `install` again with the new values. The hook and status line do not get that copy:
 export `DECK_PORT` and `DECK_HOME` in the shell that runs Claude. Keep your settings exported for other `deck.mjs`
 commands too.
+The server's `PATH` includes the folders where `install` found `claude` and `adb`; if they move, run `install` again.
 
 ## License
 
