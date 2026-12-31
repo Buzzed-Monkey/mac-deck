@@ -107,10 +107,26 @@ export function uninstallSettings(file, home) {
 const settingsFile = () => path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'settings.json');
 const plistFile = (label = LABEL) => path.join(os.homedir(), 'Library', 'LaunchAgents', `${label}.plist`);
 
+// The folder of the command in the PATH of the shell running install.
+function commandDir(name) {
+  return (process.env.PATH || '').split(':').filter(path.isAbsolute).find((dir) => {
+    try {
+      const file = path.join(dir, name);
+      fs.accessSync(file, fs.constants.X_OK);
+      return fs.statSync(file).isFile();
+    } catch {
+      return false;
+    }
+  });
+}
+
 export function plist(label, args, logName) {
   const xml = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   const log = path.join(HOME, logName);
-  const PATH = ['/opt/homebrew/bin', path.join(os.homedir(), '.local', 'bin'), '/usr/local/bin', '/usr/bin', '/bin'].join(':');
+  // The server runs claude and adb by name, and an npm-installed claude needs node too.
+  const found = label === LABEL ? [commandDir('claude'), commandDir('adb'), path.dirname(process.execPath)].filter(Boolean) : [];
+  const defaults = ['/opt/homebrew/bin', path.join(os.homedir(), '.local', 'bin'), '/usr/local/bin', '/usr/bin', '/bin'];
+  const PATH = [...new Set([...found, ...defaults])].join(':');
   // launchd does not see the shell that ran install, so the server's settings are written here.
   const settings = label === LABEL ? ['DECK_PORT', 'DECK_HOME', 'CLAUDE_CONFIG_DIR', 'DECK_NO_ADB'] : [];
   const env = [['PATH', PATH], ...settings.filter((k) => process.env[k]).map((k) => [k, process.env[k]])];
@@ -264,6 +280,9 @@ function install() {
   buildKeys();
   installSettings(settingsFile(), HOME);
   console.log(`Added the status line and permission hook to ${settingsFile()}`);
+  for (const name of ['claude', 'adb']) {
+    if (!commandDir(name)) console.log(`${name} not found on PATH: run install again once it is, or the server may not be able to run it.`);
+  }
   startAgent(LABEL, [process.execPath, path.join(ROOT, 'server.mjs')], 'server.log');
   console.log(`Server started (${LABEL}), log in ${path.join(HOME, 'server.log')}`);
   try {

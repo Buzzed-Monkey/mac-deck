@@ -566,7 +566,25 @@ test('the login server keeps the settings set at install, and sshd gets none', (
   Object.assign(process.env, { DECK_PORT: '5000', DECK_HOME: '/x/a&b', CLAUDE_CONFIG_DIR: '/x/<c>', DECK_NO_ADB: '1' });
   assert.equal(env('com.mac-deck'), `${bare}<key>DECK_PORT</key><string>5000</string><key>DECK_HOME</key><string>/x/a&amp;b</string>`
     + '<key>CLAUDE_CONFIG_DIR</key><string>/x/&lt;c&gt;</string><key>DECK_NO_ADB</key><string>1</string>');
-  assert.equal(env('com.mac-deck.ssh'), bare);
+  assert.match(env('com.mac-deck.ssh'), /^<key>PATH<\/key><string>[^<]+<\/string>$/);
+});
+
+test('the login server finds claude and adb where the installing shell does, and sshd does not need them', (t) => {
+  const before = process.env.PATH;
+  t.after(() => { process.env.PATH = before; });
+  const dirs = [tmp(), path.join(tmp(), 'a&b')];
+  fs.mkdirSync(dirs[1]);
+  fs.writeFileSync(path.join(dirs[0], 'claude'), '', { mode: 0o755 });
+  fs.writeFileSync(path.join(dirs[1], 'adb'), '', { mode: 0o755 });
+  const paths = (label) => plist(label, ['x'], 'x.log').match(/<key>PATH<\/key><string>([^<]*)<\/string>/)[1].split(':');
+  process.env.PATH = '';
+  const bare = paths('com.mac-deck');
+  const defaults = paths('com.mac-deck.ssh');
+  const node = path.dirname(process.execPath);
+  assert.deepEqual(bare, [...new Set([node, ...defaults])]);
+  process.env.PATH = [dirs[0], dirs[1], dirs[0]].join(':');
+  assert.deepEqual(paths('com.mac-deck'), [dirs[0], dirs[1].replace('&', '&amp;'), ...bare]);
+  assert.deepEqual(paths('com.mac-deck.ssh'), defaults);
 });
 
 // The phone runs Chrome 56, and a modern test browser would not notice these.
