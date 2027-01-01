@@ -112,12 +112,12 @@ test('usb device selection ignores network and unauthorized entries', () => {
   assert.equal(usbSerial('List of devices attached\n'), null);
 });
 
-async function start(agent = {}, voiceFor = () => undefined, sessionsFor = () => undefined, lastInput = async () => 0, macFor = () => undefined) {
+async function start(agent = {}, voiceFor = () => undefined, sessionsFor = () => undefined, lastInput = async () => 0, macFor = () => undefined, listAgents) {
   const home = tmp();
   const claudeDir = tmp();
   fs.mkdirSync(path.join(claudeDir, 'projects', 'p'), { recursive: true });
-  const server = createServer({ home, claudeDir, listAgents: async () => [
-    { sessionId: 's1', cwd: '/x/proj', pid: 1, status: 'waiting', kind: 'interactive', ...agent }], lastInput, sweepMs: 30, voice: voiceFor(home), sessions: sessionsFor(home), mac: macFor(home) });
+  const server = createServer({ home, claudeDir, listAgents: listAgents || (async () => [
+    { sessionId: 's1', cwd: '/x/proj', pid: 1, status: 'waiting', kind: 'interactive', ...agent }]), lastInput, sweepMs: 30, voice: voiceFor(home), sessions: sessionsFor(home), mac: macFor(home) });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const port = server.address().port;
   const key = fs.readFileSync(path.join(home, 'key'), 'utf8');
@@ -262,6 +262,43 @@ test('a session that is no longer waiting drops its pending item after the grace
   await new Promise((r) => setTimeout(r, 1000));
   assert.equal((await s.deck()).pending.length, 1);
   assert.equal(await h.out, '');
+});
+
+test('a failed session listing is flagged and logged once, and approvals stay answerable', async (t) => {
+  let clock = Date.now();
+  t.mock.method(Date, 'now', () => clock);
+  const log = t.mock.method(console, 'error', () => {});
+  const logged = () => log.mock.calls.map((c) => c.arguments).filter(([first]) => first === 'claude agents failed:').map(([, why]) => why);
+  let result = new Error('no claude');
+  const s = await start({}, undefined, undefined, undefined, undefined, async () => {
+    if (result instanceof Error) throw result;
+    return result;
+  });
+  t.after(s.stop);
+  const next = async () => {
+    clock += 2000; // past the cache
+    const d = await s.deck();
+    return [d.listFailed, d.sessions.map((x) => x.id)];
+  };
+
+  assert.deepEqual(await next(), [true, []]);
+  assert.deepEqual(await next(), [true, []]);
+  assert.deepEqual(logged(), ['no claude']);
+  result = {};
+  assert.deepEqual(await next(), [true, []]);
+  result = [{ sessionId: 's1', pid: 1, status: 'busy' }];
+  assert.deepEqual(await next(), [undefined, ['s1']]);
+  result = new Error('no claude');
+  assert.deepEqual(await next(), [true, ['s1']]);
+  assert.deepEqual(logged(), ['no claude', 'not a list', 'no claude']);
+
+  const h = s.hook('Bash', { command: 'x' });
+  const { id } = await h.item();
+  clock += 5000; // past the grace period, with the old list still saying busy
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal((await s.deck()).pending.length, 1);
+  assert.equal((await s.answer({ id, behavior: 'allow' })).status, 200);
+  assert.deepEqual(await h.out, { behavior: 'allow' });
 });
 
 test('dictation: a recording becomes text and leaves no file behind', async (t) => {
@@ -659,6 +696,28 @@ test('Claude page: a screen reader hears each new prompt once', async () => {
   assert.match(five.attributes['aria-label'], /^5-hour limit, 40%, resets in 2h 00m$/);
   assert.equal(week.attributes['aria-label'], 'weekly limit, no data');
   assert.equal(scope.firstChild.attributes['aria-label'], 'activity, peak 3/min');
+});
+
+test('Claude page: says when the sessions cannot be listed, and keeps the older rows', async () => {
+  const deck = { now: Date.now(), tz: 0, limits: {}, sessions: [], pending: [], listFailed: true };
+  const page = claudePage(async () => ({ ok: true, status: 200, json: async () => deck }));
+  await new Promise((r) => setImmediate(r)); // the poll made on load
+  const list = page.byId('view').firstChild.childNodes[1];
+  const shown = () => list.childNodes.map((n) => n.href || n.textContent);
+  const failed = 'Cannot list Claude sessions on the Mac. See ~/.mac-deck/server.log.';
+  assert.deepEqual(shown(), [failed]);
+
+  deck.sessions = [{ id: 's1', cwd: '/x/proj', name: 'n', state: 'idle', model: '', contextPct: null, subagents: [], activity: [] }];
+  await page.context.poll();
+  assert.deepEqual(shown(), [`${failed} This list may be out of date.`, '#/s/s1']);
+
+  delete deck.listFailed;
+  await page.context.poll();
+  assert.deepEqual(shown(), ['#/s/s1']);
+
+  deck.sessions = [];
+  await page.context.poll();
+  assert.match(shown().join(), /^No Claude sessions/);
 });
 
 test('Claude page: the model button is named after the model', () => {
