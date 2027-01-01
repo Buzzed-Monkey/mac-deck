@@ -56,6 +56,25 @@ The **Sessions** button opens the Claude page, at `/claude`.
 
 ## Claude sessions
 
+### Answering Claude
+
+When Claude asks for something, the session shows **needs you**. Open it to find a card. If several prompts are
+waiting, they come one at a time, oldest first.
+
+- A permission request offers **Allow once** or **Deny**. There is no "always allow" from the phone.
+- A plan offers **Approve plan** or **Keep planning**.
+- A question shows its options, some of which allow several picks, and a box for your own answer. **Send answer**
+  works once every question has one. **Don't answer** tells Claude that you chose not to.
+
+**Deny** and **Keep planning** take an optional reason, which tells Claude what to do instead. Permission and plan
+cards show the tool's whole input. Characters that could hide or reorder text, in a command for example, are
+written as `\u` codes. Taps are ignored for a moment after a card appears.
+
+The dialog on the Mac stays usable. If you answer there, the card leaves the phone within a few seconds. The hook
+waits up to 12 hours for the phone. If the server is down or the hook fails, answer on the Mac as usual.
+**Answer this one on the Mac** means that Claude is waiting, but the server holds no prompt from that session to
+put on a card.
+
 ### Replies and dictation
 
 Open a session on the phone, type in the box at the bottom and tap **Send**. To dictate, hold **Hold to
