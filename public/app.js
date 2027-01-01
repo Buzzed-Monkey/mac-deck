@@ -309,6 +309,7 @@ function deckScreen() {
     add(el('div', 'tools'), link('#/new', 'New session'), link('#/graph', 'Agent graph')));
   const list = el('section', 'rows');
   const empty = el('p', 'empty', 'No Claude sessions. Start one on the Mac and it shows up here.');
+  const broken = el('p', 'warn');
   add(root, meters, list);
   add(view, root);
   const rows = new Map();
@@ -341,6 +342,12 @@ function deckScreen() {
         list.removeChild(row);
         rows.delete(id);
       });
+      // Above the rows, so a long list cannot push it out of sight.
+      if (deck.listFailed) {
+        setText(broken, 'Cannot list Claude sessions on the Mac. See ~/.mac-deck/server.log.' + (sorted.length ? ' This list may be out of date.' : ''));
+        if (!broken.parentNode) list.insertBefore(broken, list.firstChild);
+      } else if (broken.parentNode) list.removeChild(broken);
+      const top = deck.listFailed ? 1 : 0;
       sorted.forEach((s, i) => {
         let row = rows.get(s.id);
         if (!row) {
@@ -349,9 +356,9 @@ function deckScreen() {
           rows.set(s.id, row);
         }
         if (changed(row, [s.state, s.name, s.cwd, s.model, s.doing, s.waitingFor, s.contextPct, s.subagents.filter((a) => a.running).length])) fillRow(row, s);
-        if (list.childNodes[i] !== row) list.insertBefore(row, list.childNodes[i] || null);
+        if (list.childNodes[top + i] !== row) list.insertBefore(row, list.childNodes[top + i] || null);
       });
-      if (sorted.length) { if (empty.parentNode) list.removeChild(empty); } else add(list, empty);
+      if (sorted.length || deck.listFailed) { if (empty.parentNode) list.removeChild(empty); } else add(list, empty);
     },
   };
 }

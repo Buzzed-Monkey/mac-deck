@@ -172,17 +172,20 @@ export function createServer({ home = HOME, claudeDir = CLAUDE_DIR, listAgents =
   const seen = new Map(); // session id -> when the phone last showed it
   let agentsAt = 0;
   let agentsNow = Promise.resolve([]);
+  let listFailed = ''; // why the latest listing failed
 
   function agents() {
     if (Date.now() - agentsAt > 1500) {
       agentsAt = Date.now();
       const last = agentsNow;
       agentsNow = listAgents().then((list) => {
-        if (!Array.isArray(list)) return last;
+        if (!Array.isArray(list)) throw new Error('not a list');
+        listFailed = '';
         lastInput.keep?.(list.map((a) => a && a.pid));
         return list;
-      }, (e) => {
-        console.error('claude agents failed:', e.message);
+      }).catch((e) => {
+        if (e.message !== listFailed) console.error('claude agents failed:', e.message);
+        listFailed = e.message;
         return last;
       });
     }
@@ -197,7 +200,8 @@ export function createServer({ home = HOME, claudeDir = CLAUDE_DIR, listAgents =
     for (const item of [...pending.values()]) {
       const agent = list.find((a) => a && a.sessionId === item.sessionId);
       // Two misses in a row, after a grace period: the status can lag behind the dialog.
-      const waiting = !agent || agent.status === 'waiting' || Date.now() - item.createdAt < 3000;
+      // An old list says nothing about a prompt that came after it.
+      const waiting = listFailed || !agent || agent.status === 'waiting' || Date.now() - item.createdAt < 3000;
       item.misses = waiting ? 0 : item.misses + 1;
       if (item.misses >= 2 || settled(item)) {
         pending.delete(item.id);
@@ -291,7 +295,8 @@ export function createServer({ home = HOME, claudeDir = CLAUDE_DIR, listAgents =
       const fresh = await unseen(id, agent);
       return buildSession(id, agent, [...pending.values()].filter((p) => p.sessionId === id), statuses.get(id), now, fresh);
     }));
-    return { limits: data.selectLimits([...statuses.values()], now), sessions, pending: publicPending(), now, tz: new Date(now).getTimezoneOffset() };
+    return { limits: data.selectLimits([...statuses.values()], now), sessions, pending: publicPending(), now, tz: new Date(now).getTimezoneOffset(),
+      ...(listFailed && { listFailed: true }) };
   }
 
   function feedFor(session, agentId) {
